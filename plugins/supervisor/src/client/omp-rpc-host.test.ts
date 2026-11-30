@@ -10,7 +10,8 @@ test("model and cwd stay separate argv values, not shell syntax",()=>{
  expect(options.args).toContain("--model=provider/model; echo nope");expect(options.cwd).toBe("/tmp/space ; project");
 });
 test("rejects malformed launch fields and unbounded runtimes",()=>{
- for(const input of [{model:[]},{cwd:"bad\0path"},{yolo:"true"},{max_time:"0s"},{max_time:"1000h"}])expect(()=>launchOptions(input)).toThrow();
+ for(const input of [{model:[]},{cwd:"bad\0path"},{yolo:"true"},{max_time:"0s"},{max_time:"1000h"},{config:"retry.modelFallback=false"},{config:[]},{config:null}])expect(()=>launchOptions(input)).toThrow();
+ expect(launchOptions({cwd:"/tmp",config:{retry:{modelFallback:false}}}).config).toEqual({retry:{modelFallback:false}});
 });
 test("models inventory reads roles, fallback chains and the catalog without launching",()=>{
  const fs=require("node:fs"),os=require("node:os"),path=require("node:path");

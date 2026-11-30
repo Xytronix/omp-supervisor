@@ -1,0 +1,322 @@
+{
+	"policy": {
+		"configured": true,
+		"mode": "enforce",
+		"select": "on",
+		"fallback": "within-policy",
+		"cli": "agent-children",
+		"models": [
+			{
+				"id": "anthropic/claude-opus-5-5",
+				"route": "bifrost/omp-gw/anthropic/claude-opus-5-5",
+				"efforts": [
+					"medium",
+					"high",
+					"xhigh"
+				],
+				"available": true,
+				"chat": true
+			},
+			{
+				"id": "anthropic/claude-fable-5-2",
+				"route": "bifrost/omp-gw/anthropic/claude-fable-5-2",
+				"efforts": [
+					"high"
+				],
+				"available": true,
+				"chat": true
+			},
+			{
+				"id": "factory-droid/claude-haiku-5-5",
+				"route": "bifrost/omp-gw/factory-droid/claude-haiku-5-5",
+				"efforts": [
+					"high",
+					"xhigh"
+				],
+				"available": true,
+				"chat": true
+			},
+			{
+				"id": "bifrost/Drex/drex-max-v1.1",
+				"route": "bifrost/Drex/drex-max-v1.1",
+				"efforts": [],
+				"available": true,
+				"chat": true
+			},
+			{
+				"id": "bifrost/ExperientalLabs/glm-5.3-uncensored:free",
+				"route": "bifrost/ExperientalLabs/glm-5.3-uncensored:free",
+				"efforts": [
+					"max"
+				],
+				"available": true,
+				"chat": true
+			},
+			{
+				"id": "bifrost/Opera/claude-fable-5-2",
+				"route": "bifrost/Opera/claude-fable-5-2",
+				"efforts": [
+					"high"
+				],
+				"available": true,
+				"chat": true,
+				"chainOnly": true
+			},
+			{
+				"id": "bifrost/Opera/opera-tts",
+				"route": "bifrost/Opera/opera-tts",
+				"efforts": [],
+				"available": true,
+				"chat": false
+			}
+		],
+		"roles": [
+			{
+				"role": "task",
+				"model": "anthropic/claude-opus-5-5",
+				"route": "bifrost/omp-gw/anthropic/claude-opus-5-5",
+				"effort": "medium",
+				"inPolicy": true,
+				"guide": "code that ships or reaches a PR; the default worker"
+			},
+			{
+				"role": "smol",
+				"model": "factory-droid/claude-haiku-5-5",
+				"route": "bifrost/omp-gw/factory-droid/claude-haiku-5-5",
+				"effort": "xhigh",
+				"inPolicy": true,
+				"guide": "mechanical edits, lookups, data collection"
+			},
+			{
+				"role": "default",
+				"model": "factory-droid/claude-haiku-5-5",
+				"route": "bifrost/omp-gw/factory-droid/claude-haiku-5-5",
+				"effort": "xhigh",
+				"inPolicy": true
+			},
+			{
+				"role": "review",
+				"model": "anthropic/claude-fable-5-2",
+				"route": "bifrost/omp-gw/anthropic/claude-fable-5-2",
+				"effort": "high",
+				"inPolicy": true,
+				"guide": "review, plans, second opinions"
+			},
+			{
+				"role": "cyber",
+				"model": "bifrost/ExperientalLabs/glm-5.3-uncensored:free",
+				"route": "bifrost/ExperientalLabs/glm-5.3-uncensored:free",
+				"effort": "max",
+				"inPolicy": true,
+				"guide": "security research"
+			},
+			{
+				"role": "vision",
+				"model": "openai-codex/gpt-6-luna",
+				"route": "openai-codex/gpt-6-luna",
+				"effort": "max",
+				"inPolicy": false
+			},
+			{
+				"role": "memory",
+				"model": "bifrost/Opera/claude-fable-5-2",
+				"route": "bifrost/Opera/claude-fable-5-2",
+				"effort": "high",
+				"inPolicy": true
+			}
+		],
+		"warnings": [
+			"modelRoles.vision openai-codex/gpt-6-luna:max: openai-codex/gpt-6-luna is not in modelPolicy.models"
+		]
+	},
+	"cases": [
+		{
+			"name": "role without effort",
+			"model": "@task",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "role with allowed effort arg",
+			"model": "@task",
+			"thinking": "high",
+			"allow": true
+		},
+		{
+			"name": "role with allowed effort suffix",
+			"model": "@task:xhigh",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "role with effort outside the list",
+			"model": "@smol",
+			"thinking": "low",
+			"allow": false
+		},
+		{
+			"name": "role suffix and thinking differ",
+			"model": "@task:high",
+			"thinking": "xhigh",
+			"allow": false
+		},
+		{
+			"name": "role suffix and thinking agree",
+			"model": "@task:high",
+			"thinking": "high",
+			"allow": true
+		},
+		{
+			"name": "role outside the policy",
+			"model": "@vision",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "unknown role",
+			"model": "@nope",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "omitted model is the default role",
+			"model": "",
+			"thinking": "",
+			"allow": true,
+			"paths": [
+				"cli",
+				"supervisor"
+			]
+		},
+		{
+			"name": "omitted model with effort outside the default role's list",
+			"model": "",
+			"thinking": "low",
+			"allow": false,
+			"paths": [
+				"cli",
+				"supervisor"
+			]
+		},
+		{
+			"name": "cyber role",
+			"model": "@cyber",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "cyber role at max",
+			"model": "@cyber:max",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "canonical exact id",
+			"model": "anthropic/claude-opus-5-5",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "route form of an exact id",
+			"model": "bifrost/omp-gw/anthropic/claude-opus-5-5:high",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "exact id with effort outside the list",
+			"model": "anthropic/claude-opus-5-5",
+			"thinking": "low",
+			"allow": false
+		},
+		{
+			"name": "exact id suffix outside the list",
+			"model": "anthropic/claude-fable-5-2:xhigh",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "id with a colon, no effort",
+			"model": "bifrost/ExperientalLabs/glm-5.3-uncensored:free",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "id with a colon and an effort suffix",
+			"model": "bifrost/ExperientalLabs/glm-5.3-uncensored:free:max",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "default-effort-only model without effort",
+			"model": "bifrost/Drex/drex-max-v1.1",
+			"thinking": "",
+			"allow": true
+		},
+		{
+			"name": "default-effort-only model with an effort",
+			"model": "bifrost/Drex/drex-max-v1.1",
+			"thinking": "high",
+			"allow": false
+		},
+		{
+			"name": "model outside the policy",
+			"model": "openai-codex/gpt-6-luna",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "auto is the default effort",
+			"model": "anthropic/claude-opus-5-5",
+			"thinking": "auto",
+			"allow": true
+		},
+		{
+			"name": "smol at low through the role suffix",
+			"model": "@smol:low",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "exact id at an allowed effort arg",
+			"model": "factory-droid/claude-haiku-5-5",
+			"thinking": "high",
+			"allow": true
+		},
+		{
+			"name": "route form with a suffix outside the list",
+			"model": "bifrost/omp-gw/factory-droid/claude-haiku-5-5:low",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "exact suffix and thinking differ",
+			"model": "anthropic/claude-opus-5-5:high",
+			"thinking": "medium",
+			"allow": false
+		},
+		{
+			"name": "chain-only model by exact id",
+			"model": "bifrost/Opera/claude-fable-5-2",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "chain-only model at a listed effort",
+			"model": "bifrost/Opera/claude-fable-5-2:high",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "role whose model is chain-only",
+			"model": "@memory",
+			"thinking": "",
+			"allow": false
+		},
+		{
+			"name": "non-chat policy model",
+			"model": "bifrost/Opera/opera-tts",
+			"thinking": "",
+			"allow": false
+		}
+	]
+}

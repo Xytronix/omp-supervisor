@@ -10,20 +10,22 @@ import (
 )
 
 type jobSummary struct {
-	JobID              string    `json:"job_id"`
-	Status             string    `json:"status"`
-	Machine            string    `json:"machine,omitempty"`
-	Model              string    `json:"model,omitempty"`
-	ModelRequested     string    `json:"model_requested,omitempty"`
-	Fallback           bool      `json:"fallback,omitempty"`
-	ParentSessionID    string    `json:"parent_session_id,omitempty"`
-	RootSessionID      string    `json:"root_session_id,omitempty"`
-	SessionID          string    `json:"session_id,omitempty"`
-	ContinuedFromJobID string    `json:"continued_from_job_id,omitempty"`
-	ContinuedByJobID   string    `json:"continued_by_job_id,omitempty"`
-	StartTime          time.Time `json:"start_time"`
-	MaxTime            string    `json:"max_time,omitempty"`
-	Deadline           string    `json:"deadline,omitempty"`
+	JobID           string `json:"job_id"`
+	Status          string `json:"status"`
+	Machine         string `json:"machine,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ModelRequested  string `json:"model_requested,omitempty"`
+	Fallback        bool   `json:"fallback,omitempty"`
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	RootSessionID   string `json:"root_session_id,omitempty"`
+
+	SecondaryParents   []JobParent `json:"secondary_parents,omitempty"`
+	SessionID          string      `json:"session_id,omitempty"`
+	ContinuedFromJobID string      `json:"continued_from_job_id,omitempty"`
+	ContinuedByJobID   string      `json:"continued_by_job_id,omitempty"`
+	StartTime          time.Time   `json:"start_time"`
+	MaxTime            string      `json:"max_time,omitempty"`
+	Deadline           string      `json:"deadline,omitempty"`
 }
 
 type retainedJobsPage struct {
@@ -52,6 +54,7 @@ func (s *JobStore) retainedJobs(limit int, offset int64) retainedJobsPage {
 			RootSessionID:   job.RootSessionID, StartTime: job.StartTime,
 			SessionID:          job.SessionID,
 			ContinuedFromJobID: job.ContinuedFromJobID,
+			SecondaryParents:   append([]JobParent(nil), job.SecondaryParents...),
 			ContinuedByJobID:   job.ContinuedByJobID,
 			MaxTime:            job.MaxTime,
 		}

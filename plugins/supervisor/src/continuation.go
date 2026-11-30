@@ -59,6 +59,7 @@ func continueFinishedJob(jobID, mode, text string, source *PromptSource) (map[st
 		SessionID:          tail.SessionID,
 		Yolo:               tail.Yolo,
 		Steerable:          tail.Steerable,
+		Fallback:           tail.FallbackPolicy,
 		ParentAgentID:      tail.ParentAgentID,
 		NotifyOnCompletion: tail.NotifyOnCompletion,
 	}

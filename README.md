@@ -62,9 +62,13 @@ The hub, clients and spawn targets all run on Windows. The bootstrap uses `super
 
 ## The `remote` tool
 
-The plugin adds a `remote` tool with the ops `spawn`, `status`, `result`, `cancel`, `steer`, `message`, `schedule`, `extend`, `events`, `jobs`, `machines`, `models`, `list`, `agent`, `prompt`, `sessions` and `session`, mapped onto the Supervisor MCP tools. If omp already ships a native `remote` tool, the plugin leaves it in place and keeps its own job tracking off, because omp tracks those jobs itself; `/supervisor jobs` then lists this session's jobs read-only from the hub.
+The plugin adds a `remote` tool with the ops `spawn`, `status`, `result`, `cancel`, `steer`, `message`, `schedule`, `extend`, `events`, `jobs`, `machines`, `models`, `list`, `agent`, `prompt`, `sessions`, `session` and `link`, mapped onto the Supervisor MCP tools. If omp already ships a native `remote` tool, the plugin leaves it in place and keeps its own job tracking off, because omp tracks those jobs itself; `/supervisor jobs` then lists this session's jobs read-only from the hub.
 
 `extend` raises or lowers a running job's time limit: pass the job in `to` and exactly one of `maxTime` (new total limit from the job's start, such as `6h`) or `add` (added to the current deadline, such as `2h`).
+
+`fallback` (on `spawn` and `schedule`) decides which models may answer when the requested one fails. A concrete `model` defaults to `none`: the job runs on that model only, the child's fallback chains are off, and a job that still switches to another model is stopped with `termination_reason` `model_guard` (exit code 125). `chain` uses the destination's configured fallback chains (the default for roles and the default model). A comma-separated list of `provider/model` selectors allows exactly those, in order, after the requested model; for a role the list becomes that role's chain and the guard stays off.
+
+`parents` on `spawn` links more root sessions to the new job, so they also receive its result. `link` adds parents to an existing job; the Supervisor accepts it only with the job's owning parent identity. Job ops carry the caller's session id as proof: `steer`, `message`, `cancel` and `extend` from a session that claims an identity outside the job's owning and linked parents are refused, so a linked session may steer, cancel and extend the job.
 
 A spawned job is tracked by the session that started it, and its result is delivered automatically. How the job appears depends on what the running omp offers extensions; the plugin picks the first that applies:
 

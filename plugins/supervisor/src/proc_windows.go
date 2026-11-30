@@ -62,6 +62,7 @@ func isProcessAlive(pid int) bool {
 	}
 	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
 	if err != nil {
+
 		return errors.Is(err, syscall.ERROR_ACCESS_DENIED)
 	}
 	defer syscall.CloseHandle(h)

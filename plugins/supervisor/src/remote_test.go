@@ -37,8 +37,8 @@ func TestMachinesListsLaunchAliasesWithoutSessionsOrPrivateConfig(t *testing.T) 
 	data := `{
 		"local-exec":{"sshHost":"shadowed-local-entry"},
 		"mac-host":{"sshHost":"private-mac-route","command":"runner --credential=private-value","home":"/Users/operator","description":"Interactive Mac host","hostname":"devbook","platform":"macos","architecture":"aarch64"},
-		"worker-linux-01":{"sshHost":"ssh-worker-01","command":"runner","home":"/srv/omp","description":"Linux OMP worker","hostname":"worker-02","platform":"linux","architecture":"amd64"},
-		"alias-two":{"sshHost":"ssh-worker-01","command":"runner","home":"C:\\Users\\operator","platform":"unsupported-os","architecture":"unsupported-arch"}
+		"remote-linux-01":{"sshHost":"ssh-worker-01","command":"runner","home":"/srv/omp","description":"Linux OMP worker","hostname":"worker-02","platform":"linux","architecture":"amd64"},
+		"second-alias":{"sshHost":"ssh-worker-01","command":"runner","home":"C:\\Users\\operator","platform":"unsupported-os","architecture":"unsupported-arch"}
 	}`
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestMachinesListsLaunchAliasesWithoutSessionsOrPrivateConfig(t *testing.T) 
 	if !ok || len(rows) != 4 || asInt(payload["count"]) != 4 {
 		t.Fatalf("inventory lost configured aliases with no sessions: %v", payload)
 	}
-	wantIDs := []string{"local-exec", "mac-host", "worker-linux-01", "alias-two"}
+	wantIDs := []string{"local-exec", "mac-host", "remote-linux-01", "second-alias"}
 	byID := make(map[string]map[string]any, len(rows))
 	for i, item := range rows {
 		row, ok := item.(map[string]any)
@@ -85,15 +85,15 @@ func TestMachinesListsLaunchAliasesWithoutSessionsOrPrivateConfig(t *testing.T) 
 	}
 	if byID["local-exec"]["default_cwd"] != base ||
 		byID["mac-host"]["default_cwd"] != "/Users/operator" ||
-		byID["alias-two"]["default_cwd"] != `C:\Users\operator` {
+		byID["second-alias"]["default_cwd"] != `C:\Users\operator` {
 		t.Fatalf("default directories do not match launch semantics: %v", payload)
 	}
 	mac := byID["mac-host"]
 	if mac["hostname"] != "devbook" || mac["platform"] != "darwin" || mac["architecture"] != "arm64" ||
-		mac["description"] != "Interactive Mac host" || byID["worker-linux-01"]["architecture"] != "x64" {
+		mac["description"] != "Interactive Mac host" || byID["remote-linux-01"]["architecture"] != "x64" {
 		t.Fatalf("declared host metadata not canonical: %v", payload)
 	}
-	unknown := byID["alias-two"]
+	unknown := byID["second-alias"]
 	for _, key := range []string{"hostname", "platform", "architecture"} {
 		if _, exists := unknown[key]; exists {
 			t.Fatalf("invented metadata %s: %v", key, unknown)
@@ -111,7 +111,7 @@ func TestMachinesListsLaunchAliasesWithoutSessionsOrPrivateConfig(t *testing.T) 
 	if target, err := resolveRemoteMachine("local-exec"); err != nil || target != nil {
 		t.Fatalf("advertised local selector is not accepted locally: %v %v", target, err)
 	}
-	if target, err := resolveRemoteMachine("alias-two"); err != nil || target == nil || target.Home != `C:\Users\operator` {
+	if target, err := resolveRemoteMachine("second-alias"); err != nil || target == nil || target.Home != `C:\Users\operator` {
 		t.Fatalf("inventory alias does not resolve unchanged: %v %v", target, err)
 	}
 }
@@ -264,7 +264,7 @@ func TestLocalAndRemoteRPCCaptureSurvivesRestart(t *testing.T) {
 			}
 			t.Setenv("SUPERVISOR_REMOTE_MACHINES_FILE", config)
 			args := map[string]any{
-				"prompt": "produce a final answer", "model": "provider/requested:high",
+				"prompt": "produce a final answer", "model": "provider/requested:high", "fallback": "chain",
 				"steerable": true, "parent_session_id": "parent-session", "root_session_id": "root-session",
 				"parent_agent_id": "parent-agent", "parent_tool_call_id": "parent-call",
 				"title": "Launch worker",

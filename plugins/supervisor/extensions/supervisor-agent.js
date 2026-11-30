@@ -69,7 +69,7 @@ function agentPromptSource(source) {
     return out;
 }
 
-const SUPERVISOR_PLUGIN_VERSION = "0.3.3";
+const SUPERVISOR_PLUGIN_VERSION = "0.4.0";
 const SUPERVISOR_RELEASE_REPO = "Xytronix/omp-supervisor";
 const DEFAULT_HUB_URL = "";
 const SUPERVISOR_PORT = Number.isSafeInteger(Number(process.env.SUPERVISOR_PORT)) && Number(process.env.SUPERVISOR_PORT) > 0 ? Number(process.env.SUPERVISOR_PORT) : 18200;
@@ -1091,7 +1091,7 @@ const REMOTE_DESCRIPTION = [
     "",
     "Ops:",
     "- `machines`: configured launch targets; each row's `id` is the exact `spawn.machine` selector. `models`: optional `machine`, `query`, `limit`: that host's roles, fallback chains and model ids.",
-    "- `spawn`: `message` is the task. Optional `name` (display only), `machine`, `cwd`, `model`, `thinking`, `maxTime` (default 6h), `sessionId` to resume. Returns the `sub_` job id.",
+    "- `spawn`: `message` is the task. Optional `name` (display only), `machine`, `cwd`, `model`, `thinking`, `fallback`, `maxTime` (default 6h), `sessionId` to resume. Returns the `sub_` job id. A concrete `model` runs only that model unless `fallback` says otherwise (`chain` = destination chains, or a comma-separated selector list); a job that switches to any other model is stopped with termination_reason model_guard.",
     "- `status` / `result` / `events`: `to` is the exact `sub_` id; `events` takes `after` and `limit`. `cancel`: `to` kills a running job; `scheduleId` instead drops a queued follow-up.",
     "- `extend`: `to` + exactly one of `maxTime` (new total limit from job start, e.g. 6h) or `add` (added to the current deadline, e.g. 2h); raises or lowers a running job's time limit.",
     "- `steer` / `message`: `to` + `message` into a RUNNING job; `mode` steer (default) interrupts, aside lands without aborting, follow_up waits for the turn. `schedule`: `to` + `message` queue a prompt that starts once `to` is terminal.",
@@ -1107,7 +1107,7 @@ const REMOTE_DESCRIPTION = [
 
 function createRemoteTool(pi, tracker, identity) {
     const { Type } = pi.typebox;
-    const ops = ["spawn", "status", "result", "cancel", "steer", "message", "schedule", "extend", "events", "jobs", "machines", "models", "list", "agent", "prompt", "sessions", "session"];
+    const ops = ["spawn", "status", "result", "cancel", "steer", "message", "schedule", "extend", "events", "jobs", "machines", "models", "list", "agent", "prompt", "sessions", "session", "link"];
     const str = description => Type.Optional(Type.String({ description }));
     const num = description => Type.Optional(Type.Number({ description }));
     const bool = description => Type.Optional(Type.Boolean({ description }));
@@ -1132,9 +1132,12 @@ function createRemoteTool(pi, tracker, identity) {
         cwd: str("spawn/schedule: working directory on the destination; sessions: working-directory substring"),
         model: str("spawn/schedule: model override, interpreted on the destination"),
         thinking: str("spawn/schedule: reasoning effort"),
+        fallback: str("spawn/schedule: none (only the requested model; default for a concrete model), chain (destination fallback chains; default for roles), or comma-separated provider/model selectors allowed after the requested model"),
         maxTime: str("spawn/schedule: deadline such as 30m or 2h, default 6h; extend: new total limit from job start"),
         add: str("extend: time added to the current deadline, such as 2h"),
         sessionId: str("spawn: destination session to resume; session: saved conversation to read"),
+        parents: Type.Optional(Type.Array(Type.String(), { description: "spawn/link: root session ids to link into this job so they also receive its result and may steer/cancel; link adds them to an existing job (owner ack identity proves the caller)" })),
+        secondaryParents: Type.Optional(Type.Array(Type.String(), { description: "spawn: alias of parents; secondary_parents arg on the Supervisor run" })),
     });
 
     const fail = (text, details) => ({ content: [{ type: "text", text }], details, isError: true });
@@ -1193,8 +1196,9 @@ function createRemoteTool(pi, tracker, identity) {
                 const name = supervisorAgentName(params.name, task);
                 const args = pick([
                     ["prompt", task], ["steerable", true], ["max_time", params.maxTime ?? REMOTE_JOB_DEFAULT_MAX_TIME], ["title", name],
-                    ["machine", params.machine], ["cwd", params.cwd], ["model", params.model], ["thinking", params.thinking], ["session_id", params.sessionId],
+                    ["machine", params.machine], ["cwd", params.cwd], ["model", params.model], ["thinking", params.thinking], ["fallback", params.fallback], ["session_id", params.sessionId],
                     ["parent_session_id", parentSessionId], ["root_session_id", parentSessionId], ["parent_agent_id", ctx.agent?.id || "Main"], ["parent_tool_call_id", toolCallId],
+                    ["secondary_parents", params.parents ?? params.secondaryParents],
                 ]);
                 const res = await callSupervisorTool(resolveEndpoint(), "run", args, { signal, timeoutMs: 60000 });
                 if (!res.ok) return fail(`Supervisor run failed: ${res.error}. Inspect the roster (op jobs) before retrying a spawn.`, { op });
@@ -1236,25 +1240,35 @@ function createRemoteTool(pi, tracker, identity) {
                 if (op === "cancel" && params.scheduleId) return call("cancel", { schedule_id: params.scheduleId }, params, signal);
                 return fail("Remote job operations require an exact sub_ job id in to.", { op });
             }
+            const callerSid = ctx?.sessionManager?.getSessionId?.();
+            const callerProof = [["caller_session_id", callerSid], ["caller_root_session_id", callerSid]];
+            if (op === "link") {
+                const parents = params.parents ?? params.secondaryParents;
+                if (!Array.isArray(parents) || parents.length === 0) return fail("link requires at least one root session id in parents.", { op, jobId });
+                return call("link", pick([["job_id", jobId], ["secondary_parents", parents], ["parents", parents], ...callerProof]), params, signal, jobId);
+            }
+            if (op === "status") return call("status", pick([["job_id", jobId], ...callerProof]), params, signal, jobId);
+            if (op === "cancel") return call("cancel", pick([["job_id", jobId], ...callerProof]), params, signal, jobId);
+            if (op === "result") return call("result", pick([["job_id", jobId], ["max_chars", RESULT_MAX_CHARS], ...callerProof]), params, signal, jobId);
             if (op === "steer" || op === "message") {
                 const text = params.message?.trim();
                 if (!text) return fail(`${op} requires the text to deliver in message.`, { op, jobId });
                 const { source } = callerSource(ctx);
-                return call(op, pick([["job_id", jobId], ["text", text], ["source", source], ["mode", params.mode], ["sender_session_id", ctx?.sessionManager?.getSessionId?.()]]), params, signal, jobId);
+                return call(op, pick([["job_id", jobId], ["text", text], ["source", source], ["mode", params.mode], ["sender_session_id", callerSid], ...callerProof]), params, signal, jobId);
             }
             if (op === "extend") {
                 const maxTime = params.maxTime?.trim();
                 const add = params.add?.trim();
                 if (!maxTime === !add) return fail("extend requires exactly one of maxTime (new total limit) or add (added to the current deadline).", { op, jobId });
-                return call("extend", pick([["job_id", jobId], ["max_time", maxTime], ["add", add]]), params, signal, jobId);
+                return call("extend", pick([["job_id", jobId], ["max_time", maxTime], ["add", add], ...callerProof]), params, signal, jobId);
             }
             if (op === "schedule") {
                 const queued = params.message?.trim();
                 if (!queued) return fail("schedule requires the queued prompt in message.", { op, jobId });
-                return call("schedule", pick([["job_id", jobId], ["prompt", queued], ["steerable", true], ["max_time", params.maxTime ?? REMOTE_JOB_DEFAULT_MAX_TIME], ["model", params.model], ["thinking", params.thinking], ["cwd", params.cwd]]), params, signal, jobId);
+                return call("schedule", pick([["job_id", jobId], ["prompt", queued], ["steerable", true], ["max_time", params.maxTime ?? REMOTE_JOB_DEFAULT_MAX_TIME], ["model", params.model], ["thinking", params.thinking], ["fallback", params.fallback], ["cwd", params.cwd], ...callerProof]), params, signal, jobId);
             }
-            if (op === "events") return call("events", pick([["job_id", jobId], ["after", params.after], ["limit", params.limit]]), params, signal, jobId);
-            return call(op, op === "result" ? { job_id: jobId, max_chars: RESULT_MAX_CHARS } : { job_id: jobId }, params, signal, jobId);
+            if (op === "events") return call("events", pick([["job_id", jobId], ["after", params.after], ["limit", params.limit], ...callerProof]), params, signal, jobId);
+            return call(op, pick([["job_id", jobId], ...callerProof]), params, signal, jobId);
         },
     };
 }

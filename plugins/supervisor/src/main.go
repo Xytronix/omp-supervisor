@@ -32,6 +32,90 @@ type PromptSource struct {
 	Route string `json:"route,omitempty"`
 }
 
+func linkedParentsArg(args map[string]any, key string) ([]JobParent, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		if s, ok := raw.(string); ok {
+			list = []any{s}
+		} else {
+			return nil, fmt.Errorf("%s must be an array of root session ids or link objects", key)
+		}
+	}
+	var out []JobParent
+	for i, item := range list {
+		var p JobParent
+		switch v := item.(type) {
+		case string:
+			p.RootSessionID = strings.TrimSpace(v)
+		case map[string]any:
+			p.RootSessionID = strings.TrimSpace(getStringArg(v, "root_session_id", ""))
+			p.SessionID = strings.TrimSpace(getStringArg(v, "session_id", ""))
+			p.ParentAgentID = strings.TrimSpace(getStringArg(v, "parent_agent_id", ""))
+		default:
+			return nil, fmt.Errorf("%s[%d] must be a root session id or link object", key, i)
+		}
+		if p.RootSessionID == "" {
+			return nil, fmt.Errorf("%s[%d] needs a non-empty root_session_id", key, i)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func mergeSecondaryParents(existing, added []JobParent, ownerRoot string) []JobParent {
+	for _, p := range added {
+		if p.RootSessionID == "" || p.RootSessionID == ownerRoot {
+			continue
+		}
+		dup := false
+		for i := range existing {
+			if existing[i].RootSessionID == p.RootSessionID {
+				if existing[i].SessionID == "" {
+					existing[i].SessionID = p.SessionID
+				}
+				if existing[i].ParentAgentID == "" {
+					existing[i].ParentAgentID = p.ParentAgentID
+				}
+				if existing[i].ParentSessionID == "" {
+					existing[i].ParentSessionID = p.ParentSessionID
+				}
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			existing = append(existing, p)
+		}
+	}
+	return existing
+}
+
+func jobLinkedTo(j *Job, rootID string) bool {
+	if rootID == "" {
+		return false
+	}
+	if j.RootSessionID == rootID {
+		return true
+	}
+	for _, p := range j.SecondaryParents {
+		if p.RootSessionID == rootID {
+			return true
+		}
+	}
+	return false
+}
+
+type JobParent struct {
+	RootSessionID   string `json:"root_session_id"`
+	SessionID       string `json:"session_id,omitempty"`
+	ParentAgentID   string `json:"parent_agent_id,omitempty"`
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+}
+
 type Job struct {
 	Machine            string `json:"machine,omitempty"`
 	mu                 sync.RWMutex
@@ -44,10 +128,12 @@ type Job struct {
 	ParentAgentID      string `json:"parent_agent_id,omitempty"`
 	NotifyOnCompletion bool   `json:"notify_on_completion,omitempty"`
 	ParentToolCallID   string `json:"parent_tool_call_id,omitempty"`
-	MetadataVersion    int    `json:"metadata_version,omitempty"`
-	Model              string `json:"model"`
-	ModelRequested     string `json:"model_requested"`
-	ModelResolved      string `json:"model_resolved,omitempty"`
+
+	SecondaryParents []JobParent `json:"secondary_parents,omitempty"`
+	MetadataVersion  int         `json:"metadata_version,omitempty"`
+	Model            string      `json:"model"`
+	ModelRequested   string      `json:"model_requested"`
+	ModelResolved    string      `json:"model_resolved,omitempty"`
 
 	Fallback bool `json:"fallback"`
 
@@ -58,7 +144,12 @@ type Job struct {
 
 	ModelSwitches   []modelSwitch `json:"model_switches,omitempty"`
 	ModelReportSeen bool          `json:"model_report_seen,omitempty"`
-	Thinking        string        `json:"thinking,omitempty"`
+
+	FallbackPolicy string `json:"fallback_policy,omitempty"`
+
+	AllowedModels []string `json:"allowed_models,omitempty"`
+	guardTripped  bool
+	Thinking      string `json:"thinking,omitempty"`
 
 	ThinkingRequested string `json:"thinking_requested,omitempty"`
 
@@ -99,14 +190,16 @@ type Job struct {
 	ackMu            sync.Mutex `json:"-"`
 	archiveScheduled bool       `json:"-"`
 
-	cmd             *exec.Cmd          `json:"-"`
-	cancelFn        context.CancelFunc `json:"-"`
-	rpc             *rpcChild          `json:"-"`
-	captureDone     chan struct{}      `json:"-"`
-	monitorDone     chan struct{}      `json:"-"`
-	deadlineTimer   *time.Timer        `json:"-"`
-	deadlineMessage string             `json:"-"`
-	recovered       bool               `json:"-"`
+	cmd         *exec.Cmd          `json:"-"`
+	cancelFn    context.CancelFunc `json:"-"`
+	rpc         *rpcChild          `json:"-"`
+	captureDone chan struct{}      `json:"-"`
+	monitorDone chan struct{}      `json:"-"`
+
+	deadlineTimer *time.Timer `json:"-"`
+
+	deadlineMessage string `json:"-"`
+	recovered       bool   `json:"-"`
 
 	turnObserved       bool      `json:"-"`
 	turnBusy           bool      `json:"-"`
@@ -337,6 +430,7 @@ func (s *JobStore) loadAll() {
 		j.recovered = true
 		s.reconcileRecovered(&j)
 		s.jobs[j.ID] = &j
+
 		s.armDeadlineLocked(&j)
 	}
 	log.Printf("Loaded %d jobs from %s", len(s.jobs), s.dataDir)
@@ -1025,6 +1119,9 @@ func promptSourceArg(args map[string]any) (*PromptSource, error) {
 }
 
 func registerTools(s *server.MCPServer) {
+	fallbackOption := mcp.WithString("fallback",
+		mcp.Description("Which models may run when the requested one fails. none: only the requested model; the child's fallback chains are off and a concrete-model job stops with termination_reason model_guard if another model answers. chain: the destination's configured fallback chains. A comma-separated list of provider/model selectors: only these, in order, after the requested model or the role's resolved model; for a role the list installs as that role's own chain and the model guard stays off because only the destination knows the role's concrete model. Default: none for a concrete model, chain for a role or the default model."),
+	)
 	sourceOption := mcp.WithObject("source",
 		mcp.Description("Peer provenance: {kind: agent, from: sender identity}, with optional display-only name/title/route. Omit for human input; labels never change authorship. Agent-origin jobs use RPC to preserve provenance."),
 		mcp.Properties(map[string]any{
@@ -1052,11 +1149,14 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("resume", mcp.Description("Alias for session_id")),
 		mcp.WithBoolean("continue", mcp.Description("Continue the previous session in the working directory (-c)")),
 		mcp.WithBoolean("steerable", mcp.Description("Run the child in OMP RPC mode (omp --mode rpc) so it can be steered mid-run with steer/message (default: false = print mode)")),
+		fallbackOption,
 		mcp.WithString("parent_session_id", mcp.Description("Owning parent session identity (linkage only)")),
 		mcp.WithString("root_session_id", mcp.Description("Root session identity (linkage only)")),
 		mcp.WithString("parent_agent_id", mcp.Description("Parent agent identity (linkage only)")),
 		mcp.WithBoolean("notify_on_completion", mcp.Description("Opt in to one completion webhook to the exact configured grok-* parent_agent_id (default: false)")),
 		mcp.WithString("parent_tool_call_id", mcp.Description("Spawning parent tool call identity (linkage only)")),
+		mcp.WithArray("secondary_parents", mcp.Description("Additional sessions allowed to observe this job and collect its result. Each entry is a root session id or {root_session_id, session_id|parent_agent_id}. The owning parent's own root_session_id is ignored. Observation only: only the owning parent_* identity may steer, cancel, or ack_capture.")),
+		mcp.WithArray("parents", mcp.Description("Alias for secondary_parents")),
 	)
 	s.AddTool(runTool, handleRun)
 
@@ -1097,6 +1197,8 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("job_id", mcp.Description("Job ID returned by run (preferred)")),
 		mcp.WithString("id", mcp.Description("Deprecated alias for job_id")),
 		mcp.WithString("schedule_id", mcp.Description("Schedule ID returned by schedule: cancels the queued follow-up instead of a job")),
+		mcp.WithString("caller_root_session_id", mcp.Description("Runtime-owned; do not set. Proves the caller belongs to the job's parent set (owning or secondary parent)")),
+		mcp.WithString("caller_session_id", mcp.Description("Runtime-owned; do not set. Additional linkage proof")),
 	)
 	s.AddTool(cancelTool, handleCancel)
 
@@ -1105,6 +1207,8 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID returned by run")),
 		mcp.WithString("max_time", mcp.Description("New total limit from the job's start (e.g. 6h, 90m)")),
 		mcp.WithString("add", mcp.Description("Duration added to the current deadline (e.g. 2h, 30m)")),
+		mcp.WithString("caller_root_session_id", mcp.Description("Runtime-owned; do not set. Proves the caller belongs to the job's parent set (owning or secondary parent)")),
+		mcp.WithString("caller_session_id", mcp.Description("Runtime-owned; do not set. Additional linkage proof")),
 	), handleExtend)
 
 	modelsTool := mcp.NewTool("models",
@@ -1142,6 +1246,8 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("text", mcp.Required(), mcp.Description("Message to deliver (message and prompt are accepted aliases)")),
 		mcp.WithString("mode", mcp.Description("steer = interrupt now (default); aside = peer input without aborting; follow_up = after the current turn")),
 		mcp.WithString("sender_session_id", mcp.Description("Runtime-owned; do not set. The OMP runtime fills in the caller's own session id, and a target resolving to it is refused")),
+		mcp.WithString("caller_root_session_id", mcp.Description("Runtime-owned; do not set. The OMP runtime fills in its own root session id so steer/message/cancel/extend prove the caller belongs to the job's parent set (owning or secondary parent)")),
+		mcp.WithString("caller_session_id", mcp.Description("Runtime-owned; do not set. The OMP runtime fills in its own session id as additional linkage proof")),
 		sourceOption,
 	}
 	s.AddTool(mcp.NewTool("steer", steerOptions...), handleSteer)
@@ -1163,6 +1269,7 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithBoolean("resume", mcp.Description("Resume the target job's OMP session so the follow-up keeps its context (default: true)")),
 		mcp.WithString("parent_agent_id", mcp.Description("Originating agent for this follow-up (linkage only; not inherited from the target job)")),
 		mcp.WithBoolean("notify_on_completion", mcp.Description("Opt in to one completion webhook to an exact configured grok-* parent_agent_id (default: false; not inherited)")),
+		fallbackOption,
 	)
 	s.AddTool(scheduleTool, handleSchedule)
 
@@ -1214,6 +1321,18 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithDescription("Restore an archived child capture to its exact log path after compressed and original checksums match. Does not delete the remote copy. Private MCP only."),
 		mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID returned by run")),
 	), handleRestoreCapture)
+
+	s.AddTool(mcp.NewTool("link",
+		mcp.WithDescription("Add secondary parents to an existing job so those sessions observe it and receive its result. Only the job's owning parent may link: the call must carry the job's exact parent linkage plus its observed child session_id, matching ack_capture's identity. Observation only: linked sessions never gain steering, cancel, or ack."),
+		mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID returned by run")),
+		mcp.WithString("parent_session_id", mcp.Required(), mcp.Description("Owning parent session id stored on the job")),
+		mcp.WithString("root_session_id", mcp.Required(), mcp.Description("Owning root session id stored on the job")),
+		mcp.WithString("parent_agent_id", mcp.Required(), mcp.Description("Owning parent agent id stored on the job")),
+		mcp.WithString("parent_tool_call_id", mcp.Required(), mcp.Description("Owning parent tool call id stored on the job")),
+		mcp.WithString("session_id", mcp.Required(), mcp.Description("Observed child session id stored on the job")),
+		mcp.WithArray("secondary_parents", mcp.Required(), mcp.Description("Sessions to link: root session id strings or {root_session_id, session_id|parent_agent_id} objects")),
+		mcp.WithArray("parents", mcp.Description("Alias for secondary_parents")),
+	), handleLink)
 }
 
 type jobSpec struct {
@@ -1234,6 +1353,9 @@ type jobSpec struct {
 	Yolo               bool
 	Continue           bool
 	Steerable          bool
+	SecondaryParents   []JobParent
+
+	Fallback string
 }
 
 func startJob(spec jobSpec) (*Job, error) {
@@ -1261,6 +1383,7 @@ func startJob(spec jobSpec) (*Job, error) {
 	if remote != nil || spec.Source != nil {
 		spec.Steerable = true
 	}
+
 	maxTime := spec.MaxTime
 	if maxTime == "" && remote != nil {
 		maxTime = remoteMaxTime
@@ -1297,6 +1420,10 @@ func startJob(spec jobSpec) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
+	plan, err := planFallback(rawModel, modelName, thinking, spec.Fallback)
+	if err != nil {
+		return nil, err
+	}
 
 	var cwd string
 	if remote != nil {
@@ -1328,12 +1455,16 @@ func startJob(spec jobSpec) (*Job, error) {
 			cancelFn()
 			return nil, err
 		}
-		remoteInit, err = json.Marshal(map[string]any{
+		init := map[string]any{
 			"cwd": cwd, "model": modelName, "thinking": thinking,
 			"max_time": maxTimeCeiling, "session_id": sessionID, "continue": spec.Continue,
 			"parent_session_id": parentSessionIDForFresh(sessionID, spec.Continue, spec.ParentSessionID),
 			"yolo":              spec.Yolo,
-		})
+		}
+		if plan.Overlay != nil {
+			init["config"] = plan.Overlay
+		}
+		remoteInit, err = json.Marshal(init)
 		if err != nil {
 			cancelFn()
 			return nil, err
@@ -1350,6 +1481,14 @@ func startJob(spec jobSpec) (*Job, error) {
 			parentSessionID = ""
 		}
 		cmdArgs := buildOmpArgs(spec.Prompt, modelName, thinking, cwd, spec.Yolo, ceiling, sessionID, spec.Continue, shouldAllowHome(cwd), spec.Steerable, parentSessionID)
+		if plan.Overlay != nil {
+			overlayPath := logPath + ".config.json"
+			if err := writeConfigOverlay(overlayPath, plan.Overlay); err != nil {
+				cancelFn()
+				return nil, fmt.Errorf("failed to write the fallback config overlay: %w", err)
+			}
+			cmdArgs = append([]string{"--config=" + overlayPath}, cmdArgs...)
+		}
 		cmd = exec.CommandContext(execCtx, ompBin, cmdArgs...)
 		cmd.Dir = cwd
 	}
@@ -1392,10 +1531,13 @@ func startJob(spec jobSpec) (*Job, error) {
 		ParentAgentID:      spec.ParentAgentID,
 		NotifyOnCompletion: spec.NotifyOnCompletion,
 		ParentToolCallID:   spec.ParentToolCallID,
+		SecondaryParents:   mergeSecondaryParents(nil, spec.SecondaryParents, spec.RootSessionID),
 		MetadataVersion:    metadataVersion,
 		Model:              rawModel,
 		ModelRequested:     rawModel,
 		Fallback:           false,
+		FallbackPolicy:     plan.Policy,
+		AllowedModels:      plan.Allowed,
 		ThinkingRequested:  thinking,
 		PolicyViolations:   nonEmpty(policyViolation),
 		Prompt:             spec.Prompt,
@@ -1488,6 +1630,7 @@ func startJob(spec jobSpec) (*Job, error) {
 	go func() {
 		defer close(job.monitorDone)
 		if child != nil {
+
 			defer compressCaptureLogged(store, job)
 		}
 		defer logFile.Close()
@@ -1500,6 +1643,7 @@ func startJob(spec jobSpec) (*Job, error) {
 		}
 		err := cmd.Wait()
 		close(exited)
+
 		job.mu.RLock()
 		deadlineMessage := job.deadlineMessage
 		job.mu.RUnlock()
@@ -1611,6 +1755,16 @@ func handleRun(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolR
 		sessionID = getStringArg(args, "resume", "")
 	}
 
+	secondary, err := linkedParentsArg(args, "secondary_parents")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	extra, err := linkedParentsArg(args, "parents")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	secondary = append(secondary, extra...)
+
 	job, err := startJob(jobSpec{
 		Prompt:             prompt,
 		Source:             source,
@@ -1629,6 +1783,8 @@ func handleRun(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolR
 		Yolo:               getBoolArg(args, "yolo", false),
 		Continue:           getBoolArg(args, "continue", false),
 		Steerable:          getBoolArg(args, "steerable", false),
+		Fallback:           getStringArg(args, "fallback", ""),
+		SecondaryParents:   secondary,
 	})
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -1787,6 +1943,12 @@ func (j *Job) addExecutionMetadataLocked(out map[string]any) {
 	if j.Status == "error" && j.ExitCode == 124 {
 		out["termination_reason"] = "timed_out"
 	}
+	if j.Status == "error" && j.ExitCode == modelGuardExit {
+		out["termination_reason"] = "model_guard"
+	}
+	if j.FallbackPolicy != "" {
+		out["fallback_policy"] = j.FallbackPolicy
+	}
 	if j.ModelResolved != "" {
 		out["model"] = j.ModelResolved
 		out["model_resolved"] = j.ModelResolved
@@ -1833,6 +1995,9 @@ func (j *Job) addExecutionMetadataLocked(out map[string]any) {
 	if j.ParentToolCallID != "" {
 		out["parent_tool_call_id"] = j.ParentToolCallID
 	}
+	if len(j.SecondaryParents) > 0 {
+		out["secondary_parents"] = append([]JobParent(nil), j.SecondaryParents...)
+	}
 }
 
 func handleCancel(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1863,6 +2028,10 @@ func handleCancel(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	job := globalStore.get(id)
 	if job == nil {
 		return mcp.NewToolResultError(fmt.Sprintf("job %q not found", id)), nil
+	}
+
+	if !callerLinkedJob(args, job) {
+		return mcp.NewToolResultError("caller session is not a parent of this job"), nil
 	}
 
 	job.mu.Lock()
@@ -1968,7 +2137,7 @@ func newHTTPMux(mcpHandler http.Handler) *http.ServeMux {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"name":"Supervisor","version":"1.0.0","tools":["run","machines","status","result","events","jobs","ack_capture","restore_capture","cancel","models","sessions","session","steer","message","schedule","agents","agent","prompt"],"registry":"/api/agents/register"}`))
+		w.Write([]byte(`{"name":"Supervisor","version":"1.0.0","tools":["run","machines","status","result","events","jobs","link","ack_capture","restore_capture","cancel","models","sessions","session","steer","message","schedule","agents","agent","prompt"],"registry":"/api/agents/register"}`))
 	})
 	return mux
 }

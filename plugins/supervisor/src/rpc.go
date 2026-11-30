@@ -512,9 +512,16 @@ func (c *rpcChild) readLoop(stdout io.ReadCloser) {
 func (c *rpcChild) handleFrame(frame rpcFrame) {
 	c.job.mu.Lock()
 	metadataChanged := c.job.observeExecutionLocked(frame)
+	guard := ""
+	if metadataChanged {
+		guard = c.job.guardModelLocked()
+	}
 	c.job.mu.Unlock()
 	if metadataChanged && c.store != nil {
 		c.store.save(c.job)
+	}
+	if guard != "" && c.store != nil {
+		go c.store.stopForModelGuard(c.job, guard)
 	}
 	if frame.Type == "response" && frame.Command == "prompt" && frame.Success != nil && !*frame.Success {
 		c.mu.Lock()
@@ -1296,6 +1303,10 @@ func handleSteer(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToo
 				return mcp.NewToolResultError(selfTargetError(jobID, target)), nil
 			}
 		}
+	}
+
+	if job := globalStore.get(jobID); job != nil && !callerLinkedJob(args, job) {
+		return mcp.NewToolResultError("caller session is not a parent of this job"), nil
 	}
 	resp, err := steerJob(jobID, mode, text, source)
 	if err != nil {

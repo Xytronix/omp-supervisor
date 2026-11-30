@@ -14,6 +14,8 @@ export function launchOptions(input, home = os.homedir()) {
     for (const key of ["continue", "yolo"])
         if (input[key] !== undefined && typeof input[key] !== "boolean")
             throw new Error(`Invalid ${key}`);
+    if (input.config !== undefined && (!input.config || typeof input.config !== "object" || Array.isArray(input.config)))
+        throw new Error("Invalid config");
     const cwd = path.resolve(input.cwd || home);
     const args = ["--mode=rpc", `--cwd=${cwd}`];
     if (input.model)
@@ -38,7 +40,7 @@ export function launchOptions(input, home = os.homedir()) {
     if (!Number.isSafeInteger(timeout) || timeout < 1000 || timeout > 86400000)
         throw new Error("max_time must be 1 second to 24 hours");
     args.push(`--max-time=${duration}`);
-    return { cwd, args, timeout };
+    return { cwd, args, timeout, config: input.config };
 }
 export function supportsParentSessionId(binary) {
     const probe = spawnSync(binary, ["--parent-session-id", "omp:probe", "--version"], { encoding: "utf8", timeout: 10000, windowsHide: true });
@@ -247,6 +249,21 @@ export async function runHost() {
                 }
                 if (!fs.statSync(options.cwd).isDirectory())
                     throw new Error("Working directory is not a directory");
+                let overlayDir = "";
+                if (options.config) {
+                    overlayDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-rpc-host-"));
+                    const overlay = path.join(overlayDir, "config.json");
+                    fs.writeFileSync(overlay, JSON.stringify(options.config), { mode: 0o600 });
+                    options.args = [`--config=${overlay}`, ...options.args];
+                }
+                const dropOverlay = () => { if (overlayDir) {
+                    try {
+                        fs.rmSync(overlayDir, { recursive: true, force: true });
+                    }
+                    catch { }
+                    overlayDir = "";
+                } };
+                process.on("exit", dropOverlay);
                 child = spawn(binary, options.args, { cwd: options.cwd, env: childEnv(), stdio: ["pipe", "pipe", "inherit"], detached: process.platform !== "win32", windowsHide: true });
                 child.stdout.pipe(process.stdout);
                 child.on("error", error => { process.stderr.write(`OMP launch failed: ${error.message}\n`); process.exitCode = 1; lines.close(); process.stdin.destroy(); clearTimeout(deadline); });

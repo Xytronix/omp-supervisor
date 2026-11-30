@@ -77,22 +77,31 @@ func (s *JobStore) armDeadlineLocked(j *Job) {
 }
 
 func (s *JobStore) expireDeadline(j *Job) {
-	j.mu.Lock()
-	if j.Status != "running" || j.Deadline.IsZero() || time.Now().Before(j.Deadline) {
-		j.mu.Unlock()
-		return
-	}
+	j.mu.RLock()
 	remote := j.Machine != "" && j.Machine != localMachineName()
+	j.mu.RUnlock()
 	message := "Agent deadline exceeded"
 	if remote {
 		message = "Remote agent deadline exceeded"
 	}
+	s.stopRunning(j, deadlineExpired, message, false, func() bool {
+		return !j.Deadline.IsZero() && !time.Now().Before(j.Deadline)
+	})
+}
+
+func (s *JobStore) stopRunning(j *Job, exitCode int, message string, replaceReport bool, due func() bool) {
+	j.mu.Lock()
+	if j.Status != "running" || !due() {
+		j.mu.Unlock()
+		return
+	}
 	j.Status = "error"
-	j.ExitCode = deadlineExpired
+	j.ExitCode = exitCode
 	if j.EndTime.IsZero() {
 		j.EndTime = time.Now()
 	}
-	if j.Steerable && j.Report == "" {
+
+	if j.Steerable && (j.Report == "" || replaceReport) {
 		j.Report = message
 	}
 	j.deadlineMessage = message
@@ -123,6 +132,7 @@ func (s *JobStore) expireDeadline(j *Job) {
 	if cancelFn != nil {
 		cancelFn()
 	}
+
 	if monitored {
 		return
 	}
@@ -202,6 +212,9 @@ func handleExtend(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	id := getJobID(args)
 	if id == "" {
 		return mcp.NewToolResultError("job_id is required"), nil
+	}
+	if job := globalStore.get(id); job != nil && !callerLinkedJob(args, job) {
+		return mcp.NewToolResultError("caller session is not a parent of this job"), nil
 	}
 	j, err := globalStore.extendDeadline(id, getStringArg(args, "max_time", ""), getStringArg(args, "add", ""))
 	if err != nil {

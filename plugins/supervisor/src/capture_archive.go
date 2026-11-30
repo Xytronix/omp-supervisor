@@ -218,6 +218,84 @@ func jobTerminal(status string) bool {
 	}
 }
 
+func handleLink(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	_ = ctx
+	args := request.GetArguments()
+	identity, err := ackIdentityFromArgs(args)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	secondary, err := linkedParentsArg(args, "secondary_parents")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	extra, err := linkedParentsArg(args, "parents")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	secondary = append(secondary, extra...)
+	if len(secondary) == 0 {
+		return mcp.NewToolResultError("secondary_parents is required"), nil
+	}
+	if globalStore == nil {
+		return mcp.NewToolResultError("job store unavailable"), nil
+	}
+	job := globalStore.get(identity.JobID)
+	if job == nil {
+		return mcp.NewToolResultError(fmt.Sprintf("job %q not found", identity.JobID)), nil
+	}
+	if !jobIDToken(identity.JobID) {
+		return mcp.NewToolResultError("link identity does not match job linkage"), nil
+	}
+	job.mu.Lock()
+	if !linkageMatches(job, identity) {
+		job.mu.Unlock()
+		return mcp.NewToolResultError("link identity does not match job linkage"), nil
+	}
+	before := len(job.SecondaryParents)
+	job.SecondaryParents = mergeSecondaryParents(job.SecondaryParents, secondary, job.RootSessionID)
+	added := len(job.SecondaryParents) - before
+	out := map[string]any{
+		"job_id":              job.ID,
+		"linked":              added,
+		"secondary_parents":   append([]JobParent(nil), job.SecondaryParents...),
+		"status":              job.Status,
+		"parent_tool_call_id": job.ParentToolCallID,
+	}
+	job.mu.Unlock()
+	if added > 0 {
+		if err := globalStore.save(job); err != nil {
+			return mcp.NewToolResultError("link was not saved: " + err.Error()), nil
+		}
+	}
+	return toolJSON(out), nil
+}
+
+func callerLinkedJob(args map[string]any, job *Job) bool {
+	root := strings.TrimSpace(getStringArg(args, "caller_root_session_id", ""))
+	session := strings.TrimSpace(getStringArg(args, "caller_session_id", ""))
+	if root == "" && session == "" {
+		return true
+	}
+	job.mu.RLock()
+	defer job.mu.RUnlock()
+	if root != "" && job.RootSessionID == root {
+		return true
+	}
+	if session != "" && (job.ParentSessionID == session || job.ParentAgentID == session) {
+		return true
+	}
+	for _, p := range job.SecondaryParents {
+		if root != "" && p.RootSessionID == root {
+			return true
+		}
+		if session != "" && (p.SessionID == session || p.ParentSessionID == session || p.ParentAgentID == session) {
+			return true
+		}
+	}
+	return false
+}
+
 func captureDrained(job *Job) bool {
 	if job.captureDone == nil {
 		return jobTerminal(job.Status)

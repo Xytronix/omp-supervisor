@@ -24,6 +24,7 @@ type Schedule struct {
 	Source             *PromptSource `json:"source,omitempty"`
 	Model              string        `json:"model"`
 	Thinking           string        `json:"thinking"`
+	Fallback           string        `json:"fallback,omitempty"`
 	CWD                string        `json:"cwd"`
 	MaxTime            string        `json:"max_time"`
 	Title              string        `json:"title"`
@@ -239,6 +240,7 @@ func (sch *Schedule) spec() jobSpec {
 		SessionID:          sch.sessionToResume(),
 		Yolo:               sch.Yolo,
 		Steerable:          sch.Steerable,
+		Fallback:           sch.Fallback,
 		ParentAgentID:      sch.ParentAgentID,
 		NotifyOnCompletion: sch.NotifyOnCompletion,
 	}
@@ -293,15 +295,20 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 
 	targetModel := target.ModelRequested
 	targetThinking := target.ThinkingRequested
+	targetFallback := target.FallbackPolicy
 	target.mu.RUnlock()
 
 	cwd := getStringArg(args, "cwd", targetCWD)
 	model := getStringArg(args, "model", "")
 	thinking := getStringArg(args, "thinking", "")
+	fallback := getStringArg(args, "fallback", "")
 	if model == "" {
 		model = targetModel
 		if thinking == "" {
 			thinking = targetThinking
+		}
+		if fallback == "" {
+			fallback = targetFallback
 		}
 	}
 	if model == "" {
@@ -319,6 +326,7 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 		Source:             source,
 		Model:              model,
 		Thinking:           thinking,
+		Fallback:           fallback,
 		CWD:                cwd,
 		MaxTime:            getStringArg(args, "max_time", ""),
 		Title:              title,

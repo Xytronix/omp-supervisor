@@ -36,9 +36,12 @@ func isProcessAlive(pid int) bool {
 	}
 	defer process.Release()
 	if err := process.Signal(syscall.Signal(0)); err != nil {
+
 		return !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH)
 	}
+
 	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+
 		if end := strings.LastIndexByte(string(data), ')'); end >= 0 && end+2 < len(data) && data[end+2] == 'Z' {
 			return false
 		}

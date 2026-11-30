@@ -1,6 +1,6 @@
 {
   "name": "omp-supervisor",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Durable supervisor service plus agent bridge for omp jobs",
   "mcpServers": ".mcp.json"
 }
