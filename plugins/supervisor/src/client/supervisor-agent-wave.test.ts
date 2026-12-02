@@ -44,7 +44,7 @@ function harness(how, entries = []) {
   if (how === "hook") ctx.asyncJobs = { register: (label, run, options) => { registered.push({ label, options }); return `bg_${registered.length}`; } };
   if (how === "external") {
     ctx.agents = {
-      registerExternal: spec => ({ id: `ext_${spec.execution.jobId}`, update() {}, complete: result => completions.push({ jobId: spec.execution.jobId, ...result }) }),
+      registerExternal: spec => { registered.push(spec); return { id: `ext_${spec.execution.jobId}`, update() {}, complete: result => completions.push({ jobId: spec.execution.jobId, ...result }) }; },
     };
   }
   const pi = {
@@ -190,7 +190,7 @@ test("fallback mode: a session restored mid-wave still groups the wave", async (
   } finally { await second.stop(); }
 });
 
-test("external mode completes wave members together in spawn order, other jobs at once", async () => {
+test("external mode passes the wave as deliveryGroup and still holds completions for hosts that ignore it", async () => {
   const h = harness("external");
   try {
     await h.start();
@@ -199,6 +199,9 @@ test("external mode completes wave members together in spawn order, other jobs a
     await h.spawn("c");
     await h.spawn("d", "w2");
     await h.spawn("e", "w2");
+    expect(h.registered.map(spec => spec.deliveryGroup)).toEqual(["w1", "w1", undefined, "w2", "w2"]);
+    expect("deliveryGroup" in h.registered[2]).toBe(false);
+    // This fake host ignores deliveryGroup, as omp builds without it do: the plugin's hold alone groups the wave.
     await h.finish("sub_c");
     expect(h.completions.map(entry => entry.jobId)).toEqual(["sub_c"]);
     await h.finish("sub_b");

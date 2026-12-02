@@ -964,13 +964,15 @@ function createJobTracker(pi) {
                 if (job.machine) execution.machine = job.machine;
                 if (job.model) execution.model = job.model;
                 if (job.thinking) execution.thinking = job.thinking;
-                job.handle = ctx.agents.registerExternal({
+                const spec = {
                     label: job.name || job.jobId,
                     execution,
                     readTranscript: fromByte => feedFor(job.jobId).readTranscript(fromByte),
                     steer: (text, steerMode) => steerJob(job, text, steerMode),
                     cancel: () => cancelJob(job),
-                });
+                };
+                if (job.wave) spec.deliveryGroup = job.wave;
+                job.handle = ctx.agents.registerExternal(spec);
                 job.agentId = job.handle.id;
                 job.tracking = "external";
                 joinWave(job);
