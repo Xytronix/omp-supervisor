@@ -70,6 +70,8 @@ The plugin adds a `remote` tool with the ops `spawn`, `status`, `result`, `cance
 
 `parents` on `spawn` links more root sessions to the new job, so they also receive its result. `link` adds parents to an existing job; the Supervisor accepts it only with the job's owning parent identity. Job ops carry the caller's session id as proof: `steer`, `message`, `cancel` and `extend` from a session that claims an identity outside the job's owning and linked parents are refused, so a linked session may steer, cancel and extend the job.
 
+`wave` on `spawn` names a wave: spawn its jobs back to back with the same `wave` name, and their results arrive together as one follow-up once the last of them settles, in spawn order. A failed member delivers its error with the rest; a cancelled member releases the rest. A job spawned after a wave was released starts a new wave under the same name. Waves are per session. With `ctx.asyncJobs` the wave is handed to omp as the job's delivery group, which omp builds without delivery groups ignore (each result then arrives on its own); with `ctx.agents` and on any other omp the plugin holds the results itself, completing the wave's subagents together or sending one combined follow-up message.
+
 A spawned job is tracked by the session that started it, and its result is delivered automatically. How the job appears depends on what the running omp offers extensions; the plugin picks the first that applies:
 
 - **omp versions with `ctx.agents`** (the external-agent API): each job is a real subagent. It appears in the agent roster and HUD, its transcript opens in the transcript viewer and follows the job live, `wait` blocks on it and receives its result once, cancelling it cancels the remote job, and messages sent to it (`agent://<id>`) reach the job as steer or follow-up input.
@@ -78,7 +80,7 @@ A spawned job is tracked by the session that started it, and its result is deliv
 
 In every case, `/supervisor jobs` lists the jobs this session started, and `/supervisor transcript <job id or name>` opens a job's transcript (assistant text, tool calls, shortened tool results, model and thinking changes) in a full-screen view that follows the job live while it runs. Progress and transcripts come from the Supervisor `events` tool. `/supervisor status` shows the mode, URL and MCP endpoint with their sources, who owns `remote`, and which job tracking is active.
 
-The session stores only job ids and event cursors, so a resumed session keeps tracking its jobs.
+The session stores only job ids, wave names and event cursors, so a resumed session keeps tracking its jobs and their waves.
 
 ## Running alongside a standalone client
 

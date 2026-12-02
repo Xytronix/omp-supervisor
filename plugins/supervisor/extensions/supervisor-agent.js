@@ -720,6 +720,7 @@ function createJobTracker(pi) {
     const known = new Map();
     const feeds = new Map();
     const settled = new Set();
+    const waves = new Map();
 
     const mode = () => (typeof ctx?.agents?.registerExternal === "function" ? "external" : typeof ctx?.asyncJobs?.register === "function" ? "hook" : "fallback");
 
@@ -734,7 +735,7 @@ function createJobTracker(pi) {
 
     const append = (state, job, extra = {}) => {
         try {
-            pi.appendEntry(JOB_ENTRY_TYPE, { state, jobId: job.jobId, name: job.name, machine: job.machine, startedAt: job.startedAt, ...extra });
+            pi.appendEntry(JOB_ENTRY_TYPE, { state, jobId: job.jobId, name: job.name, machine: job.machine, startedAt: job.startedAt, ...(job.wave ? { wave: job.wave } : {}), ...extra });
         } catch { }
     };
 
@@ -769,10 +770,59 @@ function createJobTracker(pi) {
         settled.add(job.jobId);
         jobs.delete(job.jobId);
         job.finalStatus = status;
-        append("settled", job, { status, cursor: feeds.get(job.jobId)?.cursor ?? 0 });
+        if (!job.waveGroup) append("settled", job, { status, cursor: feeds.get(job.jobId)?.cursor ?? 0 });
         renderWidget();
         stopTimerIfIdle();
         return true;
+    };
+
+    const joinWave = job => {
+        if (!job.wave) return;
+        let group = waves.get(job.wave);
+        if (!group) {
+            group = { name: job.wave, members: [] };
+            waves.set(job.wave, group);
+        }
+        group.members.push(job);
+        job.waveGroup = group;
+    };
+
+    const sendResults = items => {
+        if (items.length === 0) return;
+        const [first] = items;
+        const details = items.length === 1
+            ? { jobId: first.job.jobId, name: first.job.name, machine: first.job.machine, status: first.status }
+            : { wave: first.job.wave, jobs: items.map(({ job, status }) => ({ jobId: job.jobId, name: job.name, machine: job.machine, status })) };
+        pi.sendMessage({ customType: RESULT_MESSAGE_TYPE, content: items.map(item => item.text).join("\n\n"), display: true, details }, { deliverAs: "followUp", triggerTurn: true });
+    };
+
+    const emit = (job, delivery) => {
+        if (delivery?.complete) {
+            try {
+                job.handle.complete(delivery.complete);
+            } catch { }
+            return undefined;
+        }
+        return delivery ? { job, text: delivery.text, status: delivery.status } : undefined;
+    };
+
+    const hand = (job, delivery) => {
+        const group = job.waveGroup;
+        if (!group) {
+            const item = emit(job, delivery);
+            if (item) sendResults([item]);
+            return;
+        }
+        job.waveHeld = { delivery };
+        if (group.members.some(member => !member.waveHeld)) return;
+        if (waves.get(group.name) === group) waves.delete(group.name);
+        const items = [];
+        for (const member of group.members) {
+            append("settled", member, { status: member.finalStatus, cursor: feeds.get(member.jobId)?.cursor ?? 0 });
+            const item = emit(member, member.waveHeld.delivery);
+            if (item) items.push(item);
+        }
+        sendResults(items);
     };
 
     const finalReport = async (job, status, signal) => {
@@ -843,7 +893,7 @@ function createJobTracker(pi) {
 
     const deliver = (job, text, status) => {
         if (!settle(job, status)) return;
-        pi.sendMessage({ customType: RESULT_MESSAGE_TYPE, content: text, display: true, details: { jobId: job.jobId, name: job.name, machine: job.machine, status } }, { deliverAs: "followUp", triggerTurn: true });
+        hand(job, { text, status });
     };
 
     const tickExternal = async job => {
@@ -861,9 +911,7 @@ function createJobTracker(pi) {
             } catch { }
         }
         if (!outcome || !settle(job, outcome.status)) return;
-        try {
-            job.handle.complete({ status: outcome.failed ? "failed" : completionStatus(outcome.status), text: outcome.text });
-        } catch { }
+        hand(job, { complete: { status: outcome.failed ? "failed" : completionStatus(outcome.status), text: outcome.text } });
     };
 
     const pumpAll = async () => {
@@ -925,17 +973,21 @@ function createJobTracker(pi) {
                 });
                 job.agentId = job.handle.id;
                 job.tracking = "external";
+                joinWave(job);
                 ensureTimer();
                 return;
             } catch { }
         } else if (how === "hook") {
             try {
-                ctx.asyncJobs.register(`remote ${jobLabel(job)}`, runHookJob(job), { intent: `Remote job ${job.name || job.jobId}${job.machine ? ` on ${job.machine}` : ""}` });
+                const options = { intent: `Remote job ${job.name || job.jobId}${job.machine ? ` on ${job.machine}` : ""}` };
+                if (job.wave) options.deliveryGroup = job.wave;
+                ctx.asyncJobs.register(`remote ${jobLabel(job)}`, runHookJob(job), options);
                 job.tracking = "hook";
                 return;
             } catch { }
         }
         job.tracking = "fallback";
+        joinWave(job);
         ensureTimer();
         renderWidget();
     };
@@ -983,7 +1035,7 @@ function createJobTracker(pi) {
                 }
             }
             for (const data of pending.values()) {
-                follow({ jobId: data.jobId, name: data.name, machine: data.machine, startedAt: Number(data.startedAt) || Date.now() });
+                follow({ jobId: data.jobId, name: data.name, machine: data.machine, startedAt: Number(data.startedAt) || Date.now(), ...(typeof data.wave === "string" && data.wave ? { wave: data.wave } : {}) });
             }
         },
         stop() {
@@ -995,6 +1047,7 @@ function createJobTracker(pi) {
             known.clear();
             feeds.clear();
             settled.clear();
+            waves.clear();
             ctx = undefined;
         },
         adopt(job, execCtx) {
@@ -1005,7 +1058,7 @@ function createJobTracker(pi) {
         },
         markRead(jobId, status) {
             const job = jobs.get(jobId);
-            if (job?.tracking === "fallback" && isTerminalStatus(status)) settle(job, status);
+            if (job?.tracking === "fallback" && isTerminalStatus(status) && settle(job, status)) hand(job, undefined);
         },
     };
 }
@@ -1092,6 +1145,7 @@ const REMOTE_DESCRIPTION = [
     "Ops:",
     "- `machines`: configured launch targets; each row's `id` is the exact `spawn.machine` selector. `models`: optional `machine`, `query`, `limit`: that host's roles, fallback chains and model ids.",
     "- `spawn`: `message` is the task. Optional `name` (display only), `machine`, `cwd`, `model`, `thinking`, `fallback`, `maxTime` (default 6h), `sessionId` to resume. Returns the `sub_` job id. A concrete `model` runs only that model unless `fallback` says otherwise (`chain` = destination chains, or a comma-separated selector list); a job that switches to any other model is stopped with termination_reason model_guard.",
+    "- Spawn a wave's jobs back to back with the same `wave` name; their results then arrive as one follow-up.",
     "- `status` / `result` / `events`: `to` is the exact `sub_` id; `events` takes `after` and `limit`. `cancel`: `to` kills a running job; `scheduleId` instead drops a queued follow-up.",
     "- `extend`: `to` + exactly one of `maxTime` (new total limit from job start, e.g. 6h) or `add` (added to the current deadline, e.g. 2h); raises or lowers a running job's time limit.",
     "- `steer` / `message`: `to` + `message` into a RUNNING job; `mode` steer (default) interrupts, aside lands without aborting, follow_up waits for the turn. `schedule`: `to` + `message` queue a prompt that starts once `to` is terminal.",
@@ -1136,6 +1190,7 @@ function createRemoteTool(pi, tracker, identity) {
         maxTime: str("spawn/schedule: deadline such as 30m or 2h, default 6h; extend: new total limit from job start"),
         add: str("extend: time added to the current deadline, such as 2h"),
         sessionId: str("spawn: destination session to resume; session: saved conversation to read"),
+        wave: str("spawn: wave name; jobs spawned back to back with the same wave deliver their results together as one follow-up once the last settles"),
         parents: Type.Optional(Type.Array(Type.String(), { description: "spawn/link: root session ids to link into this job so they also receive its result and may steer/cancel; link adds them to an existing job (owner ack identity proves the caller)" })),
         secondaryParents: Type.Optional(Type.Array(Type.String(), { description: "spawn: alias of parents; secondary_parents arg on the Supervisor run" })),
     });
@@ -1208,7 +1263,8 @@ function createRemoteTool(pi, tracker, identity) {
                 const machine = typeof receipt.machine === "string" && receipt.machine ? receipt.machine : params.machine;
                 const model = receipt.model_resolved || receipt.model || params.model;
                 const thinking = receipt.thinking || params.thinking;
-                const job = tracker.adopt({ jobId, name, machine, model, thinking, startedAt: Date.now() }, ctx);
+                const wave = typeof params.wave === "string" ? params.wave.trim() : "";
+                const job = tracker.adopt({ jobId, name, machine, model, thinking, startedAt: Date.now(), ...(wave ? { wave } : {}) }, ctx);
                 const next = job.tracking === "external"
                     ? `It runs as subagent ${job.agentId}: its result arrives on its own, so end your turn or call \`wait\` once nothing else is left.`
                     : job.tracking === "hook"
