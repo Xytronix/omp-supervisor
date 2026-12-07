@@ -24,7 +24,9 @@ type remoteMachine struct {
 	Platform     string `json:"platform,omitempty"`
 	Architecture string `json:"architecture,omitempty"`
 
-	Default bool `json:"default,omitempty"`
+	Default bool           `json:"default,omitempty"`
+	Kind    string         `json:"kind,omitempty"`
+	Options map[string]any `json:"options,omitempty"`
 }
 
 func loadRemoteMachines() (map[string]remoteMachine, error) {
@@ -88,6 +90,9 @@ func resolveRemoteMachine(machine string) (*remoteMachine, error) {
 	target, ok := targets[machine]
 	if !ok {
 		return nil, fmt.Errorf("remote machine %q is not configured", machine)
+	}
+	if backendKind(target.Kind) {
+		return nil, fmt.Errorf("machine %q is a %s agent backend, not an omp host", machine, target.Kind)
 	}
 	if target.Home == "" {
 		return nil, fmt.Errorf("remote machine %q has no configured home", machine)
@@ -177,6 +182,7 @@ type machineCapabilities struct {
 		Discovery            string `json:"discovery"`
 		RequiresRegistration bool   `json:"requiresRegistration"`
 	} `json:"sessions"`
+	Backend *backendCaps `json:"backend,omitempty"`
 }
 
 func launchCapabilities(transport string) machineCapabilities {
@@ -217,7 +223,7 @@ func listMachineViews() ([]machineView, error) {
 
 		if os.Getenv("SUPERVISOR_REMOTE_MACHINES_FILE") == "" && errors.Is(err, os.ErrNotExist) {
 			local.Default = true
-			return []machineView{local}, nil
+			return append([]machineView{local}, implicitBackendViews(nil)...), nil
 		}
 		return nil, err
 	}
@@ -242,6 +248,20 @@ func listMachineViews() ([]machineView, error) {
 		if alias == "" || strings.TrimSpace(alias) != alias {
 			return nil, fmt.Errorf("remote machine %q is not a usable run.machine selector", alias)
 		}
+		if target.Kind != "" && target.Kind != "omp" {
+			if !backendKind(target.Kind) {
+				return nil, fmt.Errorf("remote machine %q has unknown kind %q", alias, target.Kind)
+			}
+			description := target.Description
+			if description == "" {
+				description = target.Kind + " cloud agent"
+			}
+			views = append(views, machineView{
+				ID: alias, Description: boundedMetadata(description, 1024),
+				Default: alias == defaultID, Capabilities: backendCapabilities(target.Kind, configuredBackendCaps(alias, target)),
+			})
+			continue
+		}
 		if target.Home == "" {
 			return nil, fmt.Errorf("remote machine %q has no configured home", alias)
 		}
@@ -259,10 +279,14 @@ func listMachineViews() ([]machineView, error) {
 			Capabilities: launchCapabilities("ssh-rpc"),
 		})
 	}
-	return views, nil
+	return append(views, implicitBackendViews(targets)...), nil
 }
 
 func handleMachines(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args := request.GetArguments()
+	if machine := getStringArg(args, "machine", ""); machine != "" {
+		return handleBackendInventory(ctx, machine, getStringArg(args, "inventory", ""), args)
+	}
 	machines, err := listMachineViews()
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil

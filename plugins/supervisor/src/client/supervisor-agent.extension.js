@@ -1331,6 +1331,144 @@ function createRemoteTool(pi, tracker, identity) {
     };
 }
 
+const CRON_ACTIONS = ["create", "list", "get", "update", "pause", "resume", "run", "delete", "history"];
+const CRON_DESCRIPTION = [
+    "Durable scheduled agent jobs on the Supervisor: each run is a fresh omp job with its own session, the schedule survives restarts of omp and the Supervisor, and the final message is delivered to targets.",
+    "- `create`: `prompt` + `schedule` (`every 2m`, `cron 0 9 * * 1-5`, `@daily`, `at 2026-12-08T09:00:00Z`, `at 14:05`, `in 2h`; `tz` for wall-clock times). Optional `name`, `machine`, `cwd`, `model`, `thinking`, `fallback`, `maxTime` (default 30m), `tools` (allowlist), `maxCost` (USD per run), `missed` (`catch_up` runs a missed occurrence once after downtime, `skip` drops it), `retries` (0..5, backoff), `deliver`.",
+    "- `deliver` targets: `file` or `file:/abs/path` (Markdown appended), `agent:self` (this session), `agent:<agent id, session name or sub_ job>`, `webhook:<url>` (JSON POST), `email:<a@b,c@d>` (needs SUPERVISOR_EMAIL_MCP_URL on the Supervisor), or objects such as `{type:\"mcp\",url,tool,arguments}`. Every run is also kept in history with its job id and report.",
+    "- `list`; `get`/`history` (`cronId`, `limit`); `update` (changed fields only); `pause`/`resume`/`run` (now)/`delete` take `cronId` (id or name).",
+    "- Tell the scheduled prompt what to report; a run that has nothing to say should answer exactly [SILENT] and is not delivered.",
+].join("\n");
+
+function resolveCronTargets(deliver, sessionId) {
+    if (deliver === undefined) return undefined;
+    const list = Array.isArray(deliver) ? deliver : String(deliver).split(/\s+/).filter(Boolean);
+    return list.map(target => {
+        if (target === "agent:self" || target === "self") {
+            if (!sessionId) throw new Error("agent:self needs a saved session; name an agent id instead");
+            return `agent:${sessionId}`;
+        }
+        if (target && typeof target === "object" && target.type === "agent" && (target.to === "self" || !target.to)) {
+            if (!sessionId) throw new Error("agent:self needs a saved session; name an agent id instead");
+            return { ...target, to: sessionId };
+        }
+        return target;
+    });
+}
+
+function cronArgs(params, sessionId) {
+    const args = {};
+    const set = (key, value) => { if (value !== undefined && value !== "") args[key] = value; };
+    set("action", params.action);
+    set("cron_id", params.cronId);
+    for (const key of ["name", "prompt", "schedule", "tz", "machine", "model", "thinking", "fallback", "cwd", "missed", "retries", "yolo", "limit"]) set(key, params[key]);
+    set("max_time", params.maxTime);
+    set("max_cost", params.maxCost);
+    if (params.tools !== undefined) args.tools = params.tools;
+    const deliver = resolveCronTargets(params.deliver, sessionId);
+    if (deliver !== undefined) args.deliver = deliver;
+    return args;
+}
+
+function formatCronList(payload) {
+    const crons = Array.isArray(payload?.crons) ? payload.crons : [];
+    if (crons.length === 0) return "No crons. Create one with /supervisor cron add <schedule> -- <prompt>.";
+    return crons.map(c => {
+        const state = c.done ? "done" : c.enabled ? (c.active_job_id ? `running ${c.active_job_id}` : `next ${c.next_run_at ?? "-"}`) : "paused";
+        const last = c.last_status ? `, last ${c.last_status}` : "";
+        const to = Array.isArray(c.deliver) && c.deliver.length ? `, to ${c.deliver.join("+")}` : "";
+        return `${c.cron_id}  ${c.name}  [${c.schedule}]  ${state}${last}, ${c.run_count ?? 0} runs${to}`;
+    }).join("\n");
+}
+
+function parseCronCommand(rest) {
+    const text = String(rest || "").trim();
+    const [verb = "list", ...words] = text.split(/\s+/).filter(Boolean);
+    const simple = { list: "list", ls: "list", show: "get", get: "get", history: "history", pause: "pause", resume: "resume", run: "run", rm: "delete", delete: "delete" };
+    if (simple[verb]) {
+        if (simple[verb] !== "list" && !words[0]) throw new Error(`/supervisor cron ${verb} needs a cron id or name`);
+        return simple[verb] === "list" ? { action: "list" } : { action: simple[verb], cronId: words.join(" ") };
+    }
+    if (verb !== "add") throw new Error("Usage: /supervisor cron add <schedule> [--to target] [--model m] [--cwd dir] [--tools a,b] [--max-cost usd] [--max-time 30m] [--missed skip] [--name n] -- <prompt> | list | show|history|pause|resume|run|rm <id>");
+    const sep = text.indexOf(" -- ");
+    if (sep < 0) throw new Error("/supervisor cron add needs ` -- ` before the prompt");
+    const prompt = text.slice(sep + 4).trim();
+    const tokens = text.slice(text.indexOf("add") + 3, sep).trim().split(/\s+/).filter(Boolean);
+    const params = { action: "create", prompt, deliver: [] };
+    const schedule = [];
+    const flags = { "--to": "deliver", "--model": "model", "--cwd": "cwd", "--tools": "tools", "--max-cost": "maxCost", "--max-time": "maxTime", "--missed": "missed", "--name": "name", "--machine": "machine", "--thinking": "thinking", "--tz": "tz" };
+    for (let i = 0; i < tokens.length; i++) {
+        const key = flags[tokens[i]];
+        if (!key) {
+            schedule.push(tokens[i]);
+            continue;
+        }
+        const value = tokens[++i];
+        if (value === undefined) throw new Error(`${tokens[i - 1]} needs a value`);
+        if (key === "deliver") params.deliver.push(value);
+        else if (key === "tools") params.tools = value.split(",").filter(Boolean);
+        else params[key] = value;
+    }
+    if (!prompt) throw new Error("/supervisor cron add needs a prompt after ` -- `");
+    params.schedule = schedule.join(" ");
+    if (params.deliver.length === 0) params.deliver = ["agent:self", "file"];
+    return params;
+}
+
+function createCronTool(pi) {
+    const { Type } = pi.typebox;
+    const str = description => Type.Optional(Type.String({ description }));
+    const target = Type.Union([Type.String(), Type.Record(Type.String(), Type.Unknown())]);
+    const parameters = Type.Object({
+        action: Type.Union(CRON_ACTIONS.map(action => Type.Literal(action)), { description: "Cron operation" }),
+        cronId: str("Cron id (crn_...) or name; every action except create and list"),
+        name: str("create/update: unique display name"),
+        prompt: str("create/update: what each run does; its final message is the report"),
+        schedule: str("create/update: every 2m, cron 0 9 * * 1-5, @daily, at <RFC 3339 or HH:MM>, in 2h"),
+        tz: str("create/update: IANA time zone for cron and wall-clock times"),
+        machine: str("create/update: Supervisor launch target"),
+        cwd: str("create/update: project directory for each run"),
+        model: str("create/update: model selector or @role"),
+        thinking: str("create/update: reasoning effort"),
+        fallback: str("create/update: none, chain, or allowed fallback selectors"),
+        maxTime: str("create/update: time limit per run, default 30m"),
+        maxCost: str("create/update: USD budget per run"),
+        tools: Type.Optional(Type.Array(Type.String(), { description: "create/update: tool allowlist for each run" })),
+        missed: Type.Optional(Type.Union([Type.Literal("catch_up"), Type.Literal("skip")], { description: "create/update: occurrence missed during downtime: catch_up runs it once (default), skip drops it" })),
+        retries: Type.Optional(Type.Number({ description: "create/update: retries after a failed run, 0..5 (default 1)" })),
+        deliver: Type.Optional(Type.Array(target, { description: "create/update: delivery targets (replaces the list)" })),
+        limit: Type.Optional(Type.Number({ description: "get/history: runs to return" })),
+    });
+    return {
+        name: "cron",
+        label: "Cron",
+        description: CRON_DESCRIPTION,
+        parameters,
+        loadMode: "essential",
+        async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+            let args;
+            try {
+                args = cronArgs(params, ctx?.sessionManager?.getSessionId?.() || "");
+            } catch (error) {
+                return { content: [{ type: "text", text: errorMessage(error) }], details: { action: params.action }, isError: true };
+            }
+            const res = await callSupervisorTool(resolveEndpoint(), "cron", args, { signal, timeoutMs: 30000 });
+            if (!res.ok) return { content: [{ type: "text", text: `Supervisor cron ${params.action} failed: ${res.error}` }], details: { action: params.action }, isError: true };
+            const payload = parseRecord(res.text);
+            const text = params.action === "list" && payload ? formatCronList(payload) : res.text;
+            return { content: [{ type: "text", text }], details: { action: params.action, ...(payload ? { payload } : {}) } };
+        },
+    };
+}
+
+async function cronCommand(rest, ctx) {
+    const params = parseCronCommand(rest);
+    const res = await callSupervisorTool(resolveEndpoint(), "cron", cronArgs(params, ctx?.sessionManager?.getSessionId?.() || ""), { timeoutMs: 30000 });
+    if (!res.ok) return `/supervisor cron ${params.action} failed: ${res.error}`;
+    const payload = parseRecord(res.text);
+    return params.action === "list" && payload ? formatCronList(payload) : res.text;
+}
+
 function runProcess(command, args, { input, timeoutMs = 60000 } = {}) {
     return new Promise(resolve => {
         let stdout = "", stderr = "", done = false;
@@ -1640,6 +1778,7 @@ export default function supervisorAgent(pi) {
     ompSupervisorMcpUrl = () => readOmpSupervisorMcpUrl(pi);
     if (RUNS_AS_PLUGIN) exportClientEnv();
     const tracker = createJobTracker(pi);
+    pi.registerTool(createCronTool(pi));
     let stopCurrent = async () => { };
     let onAgentEnd = () => { };
     let onTurn = () => { };
@@ -1666,8 +1805,8 @@ export default function supervisorAgent(pi) {
         ? "native omp tracker (plugin tracker off)"
         : `${tracker.mechanism()}, ${tracker.count()} tracked`;
     pi.registerCommand("supervisor", {
-        description: "Supervisor plugin: status | jobs | transcript <job> | hub [listenHost] | target add|list|remove",
-        getArgumentCompletions: prefix => ["status", "jobs", "transcript", "hub", "target add", "target list", "target remove"].filter(item => item.startsWith(prefix.trim())).map(value => ({ value, label: value })),
+        description: "Supervisor plugin: status | jobs | transcript <job> | cron add|list|show|history|pause|resume|run|rm | hub [listenHost] | target add|list|remove",
+        getArgumentCompletions: prefix => ["status", "jobs", "transcript", "cron add", "cron list", "cron show", "cron history", "cron pause", "cron resume", "cron run", "cron rm", "hub", "target add", "target list", "target remove"].filter(item => item.startsWith(prefix.trim())).map(value => ({ value, label: value })),
         handler: async (args, ctx) => {
             const tokens = String(args || "").trim().split(/\s+/).filter(Boolean);
             const sub = tokens[0] || "status";
@@ -1676,13 +1815,14 @@ export default function supervisorAgent(pi) {
                 if (sub === "status") text = await statusCommand(tracker, () => selfIdentity(), () => remoteOwner === "native" ? "native remote tool (this omp ships its own)" : remoteOwner === "plugin" ? "registered by this plugin" : remoteOwner, trackingLabel);
                 else if (sub === "jobs") text = pluginTracks() ? tracker.list() : await nativeJobsList(ctx.sessionManager?.getSessionId?.() || "");
                 else if (sub === "transcript") text = await transcriptCommand(tracker, tokens[1], ctx);
+                else if (sub === "cron") text = await cronCommand(String(args || "").trim().replace(/^cron\b/, ""), ctx);
                 else if (sub === "hub" || sub === "target") text = hubAdminRefusal(sub === "target" ? `target ${tokens[1] || ""}`.trim() : sub, resolveEndpoint())
                     ?? (sub === "hub" ? await hubCommand(tokens[1])
                         : tokens[1] === "add" ? await targetAdd(tokens.slice(2), resolveEndpoint())
                         : tokens[1] === "list" ? targetList()
                         : tokens[1] === "remove" ? targetRemove(tokens[2])
                         : undefined);
-                if (text === undefined && !["status", "jobs", "transcript"].includes(sub)) text = "Usage: /supervisor status | /supervisor jobs | /supervisor transcript <job> | /supervisor hub [listenHost] | /supervisor target add <name> <sshHost> [--os linux|darwin|windows] | /supervisor target list | /supervisor target remove <name>";
+                if (text === undefined && !["status", "jobs", "transcript"].includes(sub)) text = "Usage: /supervisor status | /supervisor jobs | /supervisor transcript <job> | /supervisor cron add <schedule> [--to target] -- <prompt> | /supervisor cron list|show|history|pause|resume|run|rm <id> | /supervisor hub [listenHost] | /supervisor target add <name> <sshHost> [--os linux|darwin|windows] | /supervisor target list | /supervisor target remove <name>";
             } catch (error) {
                 text = `/supervisor ${sub} failed: ${errorMessage(error)}`;
             }

@@ -56,6 +56,54 @@ The hub runs jobs on other machines over ssh. On the hub:
 
 `target add` checks key-based `ssh` (BatchMode), finds `node` on the target (Node 18 or newer, Windows included), copies the bundled `omp-rpc-host.mjs` to `~/.omp/agent/` (`%USERPROFILE%\.omp\agent\` on Windows), adds or replaces the entry in `~/.omp/supervisor/machines.json` (or `SUPERVISOR_REMOTE_MACHINES_FILE`), and confirms the Supervisor lists it. The target needs omp installed (`~/.local/bin/omp`, `%LOCALAPPDATA%\omp\omp.exe`, or `OMP_BIN`). Spawn there with `remote` op `spawn` and `machine` set to the name.
 
+## Cloud agent backends (Devin)
+
+A machine can be a vendor's cloud agent instead of an omp host. Jobs keep the usual contract: `remote spawn` returns a `sub_` id, `status`, `events`, `result`, `steer`/`message` and `cancel` work on it, completion delivery and `max_time` apply. The Supervisor polls the vendor and writes its transcript to the job's events log.
+
+A backend states what it supports in `machines` (`capabilities.backend`: `steer`, `resume`, `cancel`, `events`). The Supervisor refuses `steer` and spawn with `sessionId` before calling a backend that lacks them; on a backend without `cancel`, `cancel` and deadlines only end tracking, the job's status says the vendor job keeps running (`vendor_cancel`), and `released` is false.
+
+Devin (v3 API, `https://api.devin.ai`) is the first backend. Configure it with environment variables on the Supervisor host:
+
+- `DEVIN_API_KEY`: a service user key (`cog_...`) or personal API key. This is the documented credential.
+- `DEVIN_ORG_ID`: optional; looked up through `GET /v3/self` when unset.
+- `DEVIN_DEFAULT_MODE` (`lite`, `normal`, `fast`, ...), `DEVIN_MAX_ACU_LIMIT` (ACU cap per session), `DEVIN_POLL_INTERVAL` (default `15s`), `DEVIN_API_URL`: optional.
+- `DEVIN_SESSION_TOKEN` or `DEVIN_SESSION_TOKEN_FILE`: opt-in alternative for hosts that already hold a Devin CLI login token. It is sent as `devin-session-token$<token>`, an undocumented principal; prefer `DEVIN_API_KEY`. The file is re-read on every request so an external refresher can rotate it.
+
+With a credential set, `devin` appears in `machines` without configuration. To rename it, set defaults, or serve several organizations, add entries to `machines.json`; `options` may name other environment variables, never the secrets themselves:
+
+```json
+{"devin-team": {"kind": "devin", "description": "Devin, team org", "options": {"api_key_env": "DEVIN_TEAM_KEY", "default_mode": "lite", "max_acu_limit": 5}}}
+```
+
+`model` selects the Devin mode. `options` on spawn carries `repos`, `playbook_id`, `child_playbook_id`, `knowledge_ids`, `secret_ids` (stored Devin secrets), `secret_env` (names of Supervisor host variables sent once as sensitive session secrets), `attachment_urls`, `session_links`, `tags`, `max_acu_limit`, `platform` (VM platform or outpost pool), `resumable`, `memory_enabled` and `structured_output_schema`. `sessionId` on spawn messages an existing Devin session instead of creating one.
+
+Status maps Devin's state: `new`/`claimed`/`resuming` and `running` (working, waiting for approval) are `running`; waiting for the user or finished is `done`; `suspended` for inactivity is `done`, for quota or credit reasons `error`. `status` and `result` carry `status_detail`, `url`, `pull_requests` and `usage` (`{"unit":"acu","used":...,"limit":...}`); `result` adds attachments and structured output. Steering a `done` job sends a follow-up to the same session and the job runs again. `cancel` terminates the session and archives it; a job ended by its deadline is released the same way. Requests honour `Retry-After` on 429 and are spaced so polling never bursts; session creation is never retried after a server error, so a failure cannot start a second billed session.
+
+`remote` op `machines` with `machine` set to a backend lists its modes and inventories; add `inventory` for one of `sessions`, `session` (with `sessionId` through op `session`), `playbooks`, `knowledge`, `secrets` (metadata only), `snapshots`, `blueprints` or `platform`.
+
+### Cursor and Grok Build Cloud Agents (`cursor`, `grok-cloud`)
+
+One backend serves both: Grok Build Cloud Agents is the Cursor Cloud Agents API (`https://api.cursor.com`, v1) with a Grok dashboard key. Set `CURSOR_API_KEY` (Cursor dashboard key) or `GROK_CLOUD_API_KEY` (key from grok.com/dashboard/api-keys); `_FILE` variants are re-read on every request, and `CURSOR_API_URL`/`GROK_CLOUD_API_URL`/`*_POLL_INTERVAL` are optional. A set key makes the machine appear without configuration. Machine options: `api_key_env`, `api_key_file`, `base_url`, `default_model`, `env_type` (`cloud`, `pool`, `machine`) with `env_name`, `poll_interval`.
+
+Spawn creates an agent and its first run (`agentId` is derived from the job id, so a retried create cannot start a second agent). `model` is a model id from inventory `models`. Spawn options: `repos` (`url`, `url@ref` or `{url, startingRef, prUrl}`), `repo` with `ref`, `auto_create_pr`, `work_on_current_branch`, `skip_reviewer_request`, `mode` (`agent`, `plan`), `env_type`/`env_name`, `secret_env` (host variable names sent as `envVars`), `mcp_servers`, `model_params`. Steer sends `delivery: steer` into a running turn (a queued steer is adopted as the agent's next run) or a follow-up run after the run ended. Cancel stops the active run; the agent and its branch stay. Status maps run states: `CREATING`/`RUNNING`/`WAITING_FOR_BACKGROUND_WORK` are `running`, `FINISHED` is `done`, `ERROR`/`EXPIRED` are `error`, `CANCELLED` is `canceled`; `usage` is the agent's token total. Inventories: `sessions` (agents), `session`, `runs`, `models`, `repositories`, `environments`, `usage`, `artifacts`, `me`.
+
+### More cloud agents (`jules`, `copilot`, `openhands`, `ona`, `warp`, `amp`, `codegen`, `kimi-agents`)
+
+Each of these talks to the vendor's documented REST API with one key. A key in the environment makes the machine available under its kind without a `machines.json` entry; an entry may rename the variable (`api_key_env`), read it from a file (`api_key_file`, default `<VAR>_FILE`, re-read on every request), and set `base_url` and `poll_interval`. Keys never reach job state, status or logs.
+
+| Kind | API | Key variable | Spawn | Steer | Cancel |
+| --- | --- | --- | --- | --- | --- |
+| `jules` | Google Jules API v1alpha (`jules.googleapis.com`, `X-Goog-Api-Key`) | `JULES_API_KEY` | `POST /sessions`; `source` (`sources/...`) or `repo`/`repos` resolved through the sources list, `branch`, `auto_create_pr`, `require_plan_approval` | `:sendMessage`; `approve` approves a pending plan | deletes the session |
+| `copilot` | GitHub Copilot agent tasks API (`/agents/repos/{owner}/{repo}/tasks`) | `COPILOT_AGENT_TOKEN` (user token with Copilot) | `repo` (required), `base_ref`, `head_ref`, `create_pull_request` (default true), `custom_agent`; `model` | `@copilot` comment on the task's pull request | untrack (no stop route) |
+| `openhands` | OpenHands Cloud V1 (`app.all-hands.dev/api/v1`) | `OPENHANDS_API_KEY` | `app-conversations` with `repo`, `branch` | `send-message` | pauses the sandbox |
+| `ona` | Ona (Gitpod) Connect API `AgentService` (`app.ona.com/api`) | `ONA_API_KEY` | `StartAgent` + `SendToAgentExecution`; one of `project_id`, `environment_id`, `context_url`, `repo`; `mode` (`execution`, `planning`); machine `agent_id`, `project_id` | `SendToAgentExecution` | `StopAgentExecution` |
+| `warp` | Warp Oz agent runs (`app.warp.dev/api/v1`) | `WARP_API_KEY` | `POST /agent/runs`; `environment_id`, `mode` (`normal`, `plan`, `orchestrate`), `skill`; machine `team_uid`, `environment_id` | `followups` | `cancel` |
+| `amp` | Amp External API v2 threads (`ampcode.com/api/v2`) | `AMP_API_KEY` (personal token, threads write and contents read) | `POST /threads`; `project`, `agent_mode`, `orb_size`, `orb_provider`, `orb_sandbox`, `space_id`, `labels` | message with `steer` while working | untrack (personal tokens cannot stop threads) |
+| `codegen` | Codegen API (`api.codegen.com`) | `CODEGEN_API_KEY` plus `CODEGEN_ORG_ID` | `agent/run`; `repo_id`, `agent_type` (`codegen`, `claude_code`); `model` | `agent/run/resume` | untrack (no stop route) |
+| `kimi-agents` | Kimi Hosted Agents (`api.moonshot.ai/v1`, `kimi-api-version` header) | `KIMI_API_KEY` (Open Platform key) plus `KIMI_AGENT_ID`, `KIMI_ENVIRONMENT_ID` | `POST /sessions` + `user.message`; `repo` mounted with `branch`, `mount_path`, `github_token_env` | `user.message` | `user.interrupt` |
+
+Each backend also reads `<PREFIX>_API_URL` and `<PREFIX>_POLL_INTERVAL` (prefix as in the key variable; `COPILOT_AGENT_` for copilot). A vendor state that waits for the user (idle thread, plan approval, waiting for input) is `done`; steer reopens it. Pull request links collected from the vendor are in `pull_requests`, and `result` adds vendor extras (Jules patch, OpenHands git changes, Ona outputs, Amp usage). Inventories: `jules` sessions, sources, activities; `copilot` sessions; `openhands` sessions, sandboxes; `ona` sessions; `warp` sessions, environments, models; `amp` sessions, projects; `codegen` sessions; `kimi-agents` sessions, agents, environments.
+
 ## Windows
 
 The hub, clients and spawn targets all run on Windows. The bootstrap uses `supervisor-windows-amd64.exe` or `supervisor-windows-arm64.exe` and starts it without a console window. For a Windows spawn target, enable the OpenSSH server and install Node.js and omp on it.
@@ -81,6 +129,22 @@ A spawned job is tracked by the session that started it, and its result is deliv
 In every case, `/supervisor jobs` lists the jobs this session started, and `/supervisor transcript <job id or name>` opens a job's transcript (assistant text, tool calls, shortened tool results, model and thinking changes) in a full-screen view that follows the job live while it runs. Progress and transcripts come from the Supervisor `events` tool. `/supervisor status` shows the mode, URL and MCP endpoint with their sources, who owns `remote`, and which job tracking is active.
 
 The session stores only job ids, wave names and event cursors, so a resumed session keeps tracking its jobs and their waves.
+
+## Scheduled jobs: the `cron` tool
+
+The plugin also adds a `cron` tool and `/supervisor cron`. A cron is a prompt the Supervisor runs as an ordinary job on a schedule, so each run gets its own omp session, shows up in `jobs`, and can be read with `remote` op `result`. Crons live in the Supervisor's data directory, so they keep running after omp exits and resume after the Supervisor restarts.
+
+- Schedules: `every 2m`, `cron 0 9 * * 1-5` (or `@hourly`, `@daily`, `@weekly`), `at 2026-12-08T09:00:00Z`, `at 14:05`, `in 2h`; `tz` for wall-clock times.
+- Per run: `cwd`, `machine`, `model`, `thinking`, `fallback`, `maxTime` (default 30m), `tools` (allowlist), `maxCost` (USD).
+- An occurrence missed while the Supervisor was down runs once when it comes back (`missed: catch_up`, default) or is skipped (`missed: skip`). A cron never overlaps itself. Failed runs retry with backoff (`retries`, default 1).
+- Each run's final message goes to its `deliver` targets: `file` or `file:/abs/path`, `agent:self` (the session that created it), `agent:<agent id, session id or name>`, `webhook:<url>` (JSON POST, also the way to reach a chat bot), `email:<addresses>` (through an email MCP server set in `SUPERVISOR_EMAIL_MCP_URL`), or `{type: "mcp", url, tool, arguments}`. Failed deliveries retry. A run that answers exactly `[SILENT]` is kept in history but not delivered.
+- `list`, `get`, `history`, `update`, `pause`, `resume`, `run` (now) and `delete` manage crons; `history` shows every run with its job id, report and delivery results.
+
+```
+/supervisor cron add every 1h --to agent:self --to file --tools web_search --max-cost 0.10 -- Check for new releases of my dependencies and list anything that needs action.
+/supervisor cron list
+/supervisor cron history <id or name>
+```
 
 ## Running alongside a standalone client
 

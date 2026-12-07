@@ -1229,6 +1229,9 @@ func steerJob(jobID, mode, text string, source *PromptSource) (map[string]any, e
 	if job == nil {
 		return nil, fmt.Errorf("job %q not found", jobID)
 	}
+	if job.Backend != "" {
+		return steerBackendJob(job, mode, text)
+	}
 
 	job.mu.RLock()
 	status := job.Status

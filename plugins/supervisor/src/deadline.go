@@ -107,7 +107,12 @@ func (s *JobStore) stopRunning(j *Job, exitCode int, message string, replaceRepo
 	j.deadlineMessage = message
 	pid, child, cancelFn, logPath, steerable := j.PID, j.rpc, j.cancelFn, j.LogPath, j.Steerable
 	monitored := j.monitorDone != nil
+	backend := j.Backend != ""
+	j.backendDelivered = true
 	j.mu.Unlock()
+	if backend {
+		go s.releaseBackendAfterStop(j)
+	}
 	log.Printf("job %s: %s", j.ID, message)
 	s.save(j)
 
@@ -174,7 +179,7 @@ func (s *JobStore) extendDeadline(id, maxTime, add string) (*Job, error) {
 func (s *JobStore) applyExtension(j *Job, maxTime, add string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.Status != "running" || !isProcessAlive(j.PID) {
+	if j.Status != "running" || !j.aliveLocked() {
 		return fmt.Errorf("extend only works while a job is running (job %s is %s)", j.ID, j.Status)
 	}
 	var total time.Duration
