@@ -353,16 +353,18 @@ func (s *JobStore) refreshBackendJob(ctx context.Context, j *Job, b agentBackend
 		log.Printf("job %s: %s refresh: %v", j.ID, b.Kind(), err)
 		return true
 	}
+	j.mu.Unlock()
+	change := ""
+	if snap.Status != "" && snap.Status != "running" {
+		change = snap.Status
+	}
+	appendBackendEvents(logPath, events, change)
+	j.mu.Lock()
 	j.BackendError = ""
 	j.BackendState = next
 	j.applyBackendSnapshotLocked(snap)
 	after := j.Status
 	j.mu.Unlock()
-	change := ""
-	if after != before {
-		change = after
-	}
-	appendBackendEvents(logPath, events, change)
 	if len(events) > 0 || change != "" {
 		s.save(j)
 	}
