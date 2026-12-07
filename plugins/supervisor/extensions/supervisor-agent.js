@@ -1192,8 +1192,8 @@ function createRemoteTool(pi, tracker, identity) {
         maxTime: str("spawn/schedule: deadline such as 30m or 2h, default 6h; extend: new total limit from job start"),
         add: str("extend: time added to the current deadline, such as 2h"),
         sessionId: str("spawn: destination session to resume (on an agent backend machine: the vendor session to message); session: saved conversation to read"),
-        options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "spawn on an agent backend machine (machines shows its kind, e.g. devin): vendor options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env, max_acu_limit, platform" })),
-        inventory: str("machines with machine set to an agent backend: list one inventory (sessions, playbooks, knowledge, secrets, snapshots, platform); without it, the backend's modes and inventory kinds"),
+        options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "spawn on an agent backend machine (machines shows its kind): devin options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env, max_acu_limit, platform; factory options environment, computer, session, keep, approval_policy (read-only, escalate, deny, approve), autonomy, reasoning_effort; acp, grok-agent and codex-app-server (self-hosted agent servers, configured in machines.json) take only cwd here, and model plus thinking (effort) through the usual params; cloud kinds such as cursor, grok-cloud, jules, copilot, openhands, ona, warp, amp, codegen and kimi-agents take repo or repos, branch or ref and the vendor keys that machines lists for them" })),
+        inventory: str("machines with machine set to an agent backend: list one inventory (devin: sessions, playbooks, knowledge, secrets, snapshots, platform; factory: sessions, computers, environments; acp, grok-agent, codex-app-server: sessions, models, live); without it, the backend's modes and inventory kinds"),
         wave: str("spawn: wave name; jobs spawned back to back with the same wave deliver their results together as one follow-up once the last settles"),
         parents: Type.Optional(Type.Array(Type.String(), { description: "spawn/link: root session ids to link into this job so they also receive its result and may steer/cancel; link adds them to an existing job (owner ack identity proves the caller)" })),
         secondaryParents: Type.Optional(Type.Array(Type.String(), { description: "spawn: alias of parents; secondary_parents arg on the Supervisor run" })),
@@ -1500,8 +1500,23 @@ function runProcess(command, args, { input, timeoutMs = 60000 } = {}) {
     });
 }
 
-function sshRun(sshHost, remoteCommand, options) {
-    return runProcess("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", sshHost, remoteCommand], options);
+const SSH_OPTION_KEYS = new Set(["user", "port", "identityfile", "identitiesonly", "hostkeyalias", "userknownhostsfile", "stricthostkeychecking", "hostname", "connecttimeout"]);
+
+function sshArgs(target, remoteCommand) {
+    const entry = typeof target === "string" ? { sshHost: target } : target;
+    const proxy = entry.proxyCommand || "";
+    const args = ["-T", "-o", "BatchMode=yes", "-o", `ConnectTimeout=${proxy ? 90 : 10}`];
+    if (proxy) args.push("-o", `ProxyCommand=${proxy}`);
+    for (const option of entry.sshOptions || []) args.push("-o", option);
+    return [...args, "--", entry.sshHost, remoteCommand];
+}
+
+function sshRun(target, remoteCommand, options) {
+    return runProcess("ssh", sshArgs(target, remoteCommand), options);
+}
+
+function shellQuoteArg(value) {
+    return `'${String(value).replace(/'/g, "'\\''")}'`;
 }
 
 function nodeEval(nodeCommand, source) {
@@ -1542,19 +1557,45 @@ function readMachines() {
 
 async function targetAdd(tokens, endpoint) {
     const positional = [];
-    let osFlag = "", relDir = ".omp/agent";
+    let osFlag = "", relDir = ".omp/agent", proxyCommand = "", factoryComputer = "";
+    const sshOptions = [];
     for (let i = 0; i < tokens.length; i++) {
         if (tokens[i] === "--os") osFlag = tokens[++i] ?? "";
         else if (tokens[i] === "--dir") relDir = tokens[++i] ?? "";
+        else if (tokens[i] === "--factory-computer") factoryComputer = tokens[++i] ?? "";
+        else if (tokens[i] === "--ssh-option") sshOptions.push(tokens[++i] ?? "");
+        else if (tokens[i] === "--proxy-command") {
+            proxyCommand = tokens.slice(i + 1).join(" ");
+            break;
+        }
         else positional.push(tokens[i]);
     }
     const [name, sshHost] = positional;
-    const usage = "Usage: /supervisor target add <name> <sshHost> [--os linux|darwin|windows] [--dir <dir relative to the target home, default .omp/agent>]";
+    const usage = "Usage: /supervisor target add <name> <sshHost> [--os linux|darwin|windows] [--dir <dir relative to the target home, default .omp/agent>] [--factory-computer <name>] [--ssh-option Key=Value]... [--proxy-command <command...> (must come last)]";
     if (!name || !sshHost || positional.length > 2) return usage;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return `Invalid target name ${JSON.stringify(name)}: use letters, digits, dot, dash or underscore.`;
     if (sshHost.startsWith("-") || /[\s\0]/.test(sshHost)) return `Invalid ssh host ${JSON.stringify(sshHost)}.`;
     if (osFlag && !["linux", "darwin", "windows"].includes(osFlag)) return `--os must be linux, darwin or windows. ${usage}`;
     if (!relDir || path.isAbsolute(relDir) || /^[A-Za-z]:/.test(relDir) || relDir.split(/[\\/]/).includes("..")) return "--dir must be a path relative to the target's home directory.";
+    if (proxyCommand && factoryComputer) return "--proxy-command and --factory-computer are exclusive.";
+    if (factoryComputer && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(factoryComputer)) return `Invalid Factory computer name ${JSON.stringify(factoryComputer)}.`;
+    for (const option of sshOptions) {
+        const [key, value] = [option.slice(0, option.indexOf("=")), option.slice(option.indexOf("=") + 1)];
+        if (!option.includes("=") || !SSH_OPTION_KEYS.has(key.trim().toLowerCase()) || !value.trim()) return `--ssh-option ${JSON.stringify(option)} is not allowed (${[...SSH_OPTION_KEYS].join(", ")}).`;
+    }
+    const probeTarget = { sshHost, sshOptions };
+    if (proxyCommand) probeTarget.proxyCommand = proxyCommand;
+    if (factoryComputer) {
+        if (!process.env.FACTORY_API_KEY && !process.env.FACTORY_API_KEY_FILE) return "--factory-computer needs FACTORY_API_KEY or FACTORY_API_KEY_FILE in the environment of this session and of the Supervisor service.";
+        let binary;
+        try {
+            binary = await ensureSupervisorBinary();
+        } catch (error) {
+            return `Cannot locate the Supervisor binary for factory-tunnel: ${errorMessage(error)}`;
+        }
+        if (!binary) return "No Supervisor binary for this platform; factory-tunnel is unavailable.";
+        probeTarget.proxyCommand = `${shellQuoteArg(binary)} factory-tunnel ${shellQuoteArg(factoryComputer)}`;
+    }
     if (endpoint.mode !== "hub-local") return `This session is a client of ${endpoint.url}; run /supervisor target add on the hub host, where the Supervisor reads ${machinesFilePath()}.`;
     let source;
     try {
@@ -1563,26 +1604,26 @@ async function targetAdd(tokens, endpoint) {
         return `Cannot read the bundled spawn host ${RPC_HOST_SOURCE}: ${errorMessage(error)}`;
     }
     const out = [];
-    const reach = await sshRun(sshHost, "echo supervisor-ssh-ok", { timeoutMs: 30000 });
+    const reach = await sshRun(probeTarget, "echo supervisor-ssh-ok", { timeoutMs: 120000 });
     if (!reach.stdout.includes("supervisor-ssh-ok")) {
-        return `ssh ${sshHost} failed with BatchMode (exit ${reach.code}): ${reach.stderr.trim() || reach.stdout.trim()}\nSet up key-based ssh from this hub to ${sshHost} first (ssh-copy-id, or an authorized_keys entry on Windows), then retry.`;
+        return `ssh ${sshHost} failed with BatchMode (exit ${reach.code}): ${reach.stderr.trim() || reach.stdout.trim()}\nSet up key-based ssh from this hub to ${sshHost} first (ssh-copy-id, an authorized_keys entry on Windows, or for a Factory computer an IdentityFile whose public key is in its ~/.ssh/authorized_keys), then retry.`;
     }
     out.push(`ssh ${sshHost}: ok`);
     let nodeCommand = "node";
-    let probe = lastJsonLine((await sshRun(sshHost, nodeEval(nodeCommand, PROBE_SOURCE), { timeoutMs: 30000 })).stdout);
+    let probe = lastJsonLine((await sshRun(probeTarget, nodeEval(nodeCommand, PROBE_SOURCE), { timeoutMs: 120000 })).stdout);
     if (!probe && osFlag !== "windows") {
-        const found = await sshRun(sshHost, "\"$SHELL\" -lc 'command -v node'", { timeoutMs: 30000 });
+        const found = await sshRun(probeTarget, "\"$SHELL\" -lc 'command -v node'", { timeoutMs: 120000 });
         const nodePath = found.stdout.trim().split(/\r?\n/).pop()?.trim();
         if (nodePath && nodePath.startsWith("/")) {
             nodeCommand = quoteIfNeeded(nodePath);
-            probe = lastJsonLine((await sshRun(sshHost, nodeEval(nodeCommand, PROBE_SOURCE), { timeoutMs: 30000 })).stdout);
+            probe = lastJsonLine((await sshRun(probeTarget, nodeEval(nodeCommand, PROBE_SOURCE), { timeoutMs: 120000 })).stdout);
         }
     }
     if (!probe) return `${out.join("\n")}\nnode was not found on ${sshHost}. Install Node.js 18 or newer there (on PATH for non-interactive ssh), then retry.`;
     const platformName = probe.platform === "win32" ? "windows" : probe.platform;
     if (osFlag && osFlag !== platformName) return `${out.join("\n")}\n${sshHost} reports platform ${probe.platform}, not ${osFlag}.`;
     out.push(`node ${probe.version} on ${probe.platform}/${probe.arch}, home ${probe.home}`);
-    const install = await sshRun(sshHost, nodeEval(nodeCommand, installSource(toPosix(relDir), "omp-rpc-host.mjs")), { input: source, timeoutMs: 60000 });
+    const install = await sshRun(probeTarget, nodeEval(nodeCommand, installSource(toPosix(relDir), "omp-rpc-host.mjs")), { input: source, timeoutMs: 120000 });
     const installed = lastJsonLine(install.stdout);
     if (!installed?.ok) return `${out.join("\n")}\nCopying omp-rpc-host.mjs failed: ${installed?.error || install.stderr.trim() || `exit ${install.code}`}`;
     out.push(`installed ${installed.file}`);
@@ -1603,6 +1644,9 @@ async function targetAdd(tokens, endpoint) {
         platform: probe.platform,
         architecture: probe.arch,
         command,
+        ...(proxyCommand ? { proxyCommand } : {}),
+        ...(factoryComputer ? { factoryComputer } : {}),
+        ...(sshOptions.length ? { sshOptions } : {}),
         home: toPosix(probe.home),
         ...(previous.default === true ? { default: true } : {}),
     };

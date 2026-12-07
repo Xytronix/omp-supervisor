@@ -41,12 +41,13 @@ type backendEvent struct {
 }
 
 type backendSpawnSpec struct {
-	JobID   string
-	Prompt  string
-	Model   string
-	Title   string
-	CWD     string
-	Options map[string]any
+	JobID    string
+	Prompt   string
+	Model    string
+	Title    string
+	CWD      string
+	Thinking string
+	Options  map[string]any
 }
 
 type agentBackend interface {
@@ -66,7 +67,20 @@ type agentBackend interface {
 type backendFactory func(alias string, options map[string]any) (agentBackend, error)
 
 var backendFactories = map[string]backendFactory{
-	"devin": newDevinAgentBackend,
+	"devin":   newDevinAgentBackend,
+	"factory": newFactoryAgentBackend,
+}
+
+var backendKindDescriptions = map[string]string{
+	"devin":   "Devin cloud agent",
+	"factory": "Factory Droid cloud agent",
+}
+
+func backendDescription(kind string) string {
+	if d := backendKindDescriptions[kind]; d != "" {
+		return d
+	}
+	return kind + " agent backend"
 }
 
 var (
@@ -147,7 +161,7 @@ func implicitBackendViews(targets map[string]remoteMachine) []machineView {
 	var out []machineView
 	for _, kind := range kinds {
 		if b, err := cachedBackend(kind, kind, nil, false); err == nil && b != nil {
-			out = append(out, machineView{ID: kind, Description: kind + " cloud agent", Capabilities: backendCapabilities(kind, capabilitiesOf(b))})
+			out = append(out, machineView{ID: kind, Description: backendDescription(kind), Capabilities: backendCapabilities(kind, capabilitiesOf(b))})
 		}
 	}
 	return out
@@ -227,7 +241,7 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 	if title == "" {
 		title = jobTitleFromPrompt(spec.Prompt)
 	}
-	bspec := backendSpawnSpec{JobID: jobID, Prompt: spec.Prompt, Model: strings.TrimSpace(spec.RawModel), Title: title, CWD: spec.CWD, Options: spec.Options}
+	bspec := backendSpawnSpec{JobID: jobID, Prompt: spec.Prompt, Model: strings.TrimSpace(spec.RawModel), Title: title, CWD: spec.CWD, Thinking: strings.TrimSpace(spec.Thinking), Options: spec.Options}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var state json.RawMessage

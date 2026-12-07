@@ -27,6 +27,12 @@ type remoteMachine struct {
 	Default bool           `json:"default,omitempty"`
 	Kind    string         `json:"kind,omitempty"`
 	Options map[string]any `json:"options,omitempty"`
+
+	ProxyCommand string `json:"proxyCommand,omitempty"`
+
+	FactoryComputer string `json:"factoryComputer,omitempty"`
+
+	SSHOptions []string `json:"sshOptions,omitempty"`
 }
 
 func loadRemoteMachines() (map[string]remoteMachine, error) {
@@ -100,11 +106,56 @@ func resolveRemoteMachine(machine string) (*remoteMachine, error) {
 	return &target, nil
 }
 
+var remoteSSHOptionKeys = map[string]bool{
+	"user": true, "port": true, "identityfile": true, "identitiesonly": true, "hostkeyalias": true,
+	"userknownhostsfile": true, "stricthostkeychecking": true, "hostname": true, "connecttimeout": true,
+}
+
 func validateRemoteCommand(target *remoteMachine) error {
 	if target.SSHHost == "" || strings.HasPrefix(target.SSHHost, "-") || strings.ContainsAny(target.SSHHost, " \t\r\n\x00") || target.Command == "" || strings.ContainsAny(target.Command, "\r\n\x00") {
 		return fmt.Errorf("invalid trusted remote machine configuration")
 	}
+	if strings.ContainsAny(target.ProxyCommand, "\r\n\x00") || (target.ProxyCommand != "" && target.FactoryComputer != "") {
+		return fmt.Errorf("invalid trusted remote machine configuration: proxyCommand")
+	}
+	if target.FactoryComputer != "" && (strings.HasPrefix(target.FactoryComputer, "-") || strings.ContainsAny(target.FactoryComputer, " \t\r\n\x00'\"\\/")) {
+		return fmt.Errorf("invalid trusted remote machine configuration: factoryComputer")
+	}
+	for _, opt := range target.SSHOptions {
+		key, value, ok := strings.Cut(opt, "=")
+		if !ok || !remoteSSHOptionKeys[strings.ToLower(strings.TrimSpace(key))] || strings.TrimSpace(value) == "" || strings.ContainsAny(opt, "\r\n\x00") {
+			return fmt.Errorf("invalid trusted remote machine configuration: ssh option %q", opt)
+		}
+	}
 	return nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func remoteSSHArgs(target *remoteMachine) ([]string, error) {
+	proxy := target.ProxyCommand
+	if target.FactoryComputer != "" {
+		self, err := os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("locate supervisor binary for factory-tunnel: %w", err)
+		}
+		proxy = shellQuote(self) + " factory-tunnel " + shellQuote(target.FactoryComputer)
+	}
+	timeout := "10"
+	if proxy != "" {
+
+		timeout = "90"
+	}
+	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + timeout, "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3"}
+	if proxy != "" {
+		args = append(args, "-o", "ProxyCommand="+proxy)
+	}
+	for _, opt := range target.SSHOptions {
+		args = append(args, "-o", opt)
+	}
+	return append(args, "--", target.SSHHost, target.Command), nil
 }
 
 func remoteCommand(ctx context.Context, target *remoteMachine) (*exec.Cmd, error) {
@@ -112,7 +163,11 @@ func remoteCommand(ctx context.Context, target *remoteMachine) (*exec.Cmd, error
 		return nil, err
 	}
 
-	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "--", target.SSHHost, target.Command), nil
+	args, err := remoteSSHArgs(target)
+	if err != nil {
+		return nil, err
+	}
+	return exec.CommandContext(ctx, "ssh", args...), nil
 }
 
 type hostIdentity struct {
@@ -254,7 +309,7 @@ func listMachineViews() ([]machineView, error) {
 			}
 			description := target.Description
 			if description == "" {
-				description = target.Kind + " cloud agent"
+				description = backendDescription(target.Kind)
 			}
 			views = append(views, machineView{
 				ID: alias, Description: boundedMetadata(description, 1024),

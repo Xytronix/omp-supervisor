@@ -104,6 +104,64 @@ Each of these talks to the vendor's documented REST API with one key. A key in t
 
 Each backend also reads `<PREFIX>_API_URL` and `<PREFIX>_POLL_INTERVAL` (prefix as in the key variable; `COPILOT_AGENT_` for copilot). A vendor state that waits for the user (idle thread, plan approval, waiting for input) is `done`; steer reopens it. Pull request links collected from the vendor are in `pull_requests`, and `result` adds vendor extras (Jules patch, OpenHands git changes, Ona outputs, Amp usage). Inventories: `jules` sessions, sources, activities; `copilot` sessions; `openhands` sessions, sandboxes; `ona` sessions; `warp` sessions, environments, models; `amp` sessions, projects; `codegen` sessions; `kimi-agents` sessions, agents, environments.
 
+### Factory
+
+Factory (`https://api.factory.ai`) runs a job as a headless Droid turn through the documented Execute API and follows it by polling the Sessions API; Factory has no public event stream. Configure it on the Supervisor host:
+
+- `FACTORY_API_KEY`: a Factory API key from the Factory app (Settings, API keys). This is the documented credential.
+- `FACTORY_API_KEY_FILE`: alternative; a file holding one token, re-read on every request so an external refresher can rotate it.
+- `FACTORY_ORG_ID` (sub-organization for login tokens; API keys ignore it), `FACTORY_API_URL`, `FACTORY_POLL_INTERVAL` (default `5s`), `FACTORY_APPROVAL_POLICY`: optional.
+
+With a credential set, `factory` appears in `machines` without configuration. Machine entries set defaults:
+
+```json
+{"factory": {"kind": "factory", "description": "Factory Droid", "options": {"environment": "droid-environment", "approval_policy": "read-only"}}}
+```
+
+Spawn `options` (spawn wins over the machine entry) choose the target, most specific first: `session` (a follow-up turn in an existing session; same as spawning with `sessionId`), `computer` (a new session on an existing Droid Computer, by id or name), or `environment` (a fresh computer from that Environment; without any of the three, the organization's default Environment). `model` is a Factory model id, optionally `model:effort`; `reasoning_effort` sets the effort explicitly; both apply only to a new session. `autonomy` (`off`, `low`, `medium`, `high`) is set on the session after it starts.
+
+A fresh computer is deleted when its turn finishes or the job is canceled, unless spawn sets `keep: true`. Existing computers and sessions are never deleted. Cancel interrupts the running turn.
+
+Droid asks for approval before tool uses it rates above its autonomy level. `approval_policy` decides how the Supervisor answers through the elicitation API:
+
+- `read-only` (default): approve exec, MCP and script calls Droid rates `low` impact (its read-only tier) and sandbox reads once; deny edits, file creation, patches, missions, writes and higher-impact commands. AskUser questions are cancelled.
+- `escalate`: approve read-only calls; leave the rest pending. `status` shows them under `pending_approvals` and the job's `status_detail` is `waiting_approval`; `steer` with `approve` or `deny` (optionally followed by a request id) answers them. Any other steer text is a follow-up turn.
+- `deny`: deny everything. `approve`: approve every prompt once (never the persistent "always" options).
+
+The elicitation API is enabled per Factory organization; where it is not, the job reports that once and prompts must be answered in the Factory app. `status` and `result` carry `factory_session_id`, `factory_computer_id`, `session_url`, whether a fresh computer was kept or deleted, and the session's `factoryCredits` as usage when Factory reports it. `remote` op `machines` with `machine` set to a Factory machine lists inventories `sessions`, `computers` and `environments`.
+
+### Factory computers as ssh targets
+
+A persistent Droid Computer can also be an ordinary spawn target that runs omp itself. Its sshd is reachable only through the Factory relay; the Supervisor binary carries a native relay client (`factory-tunnel`), so no `droid` CLI is needed at run time. The same `FACTORY_API_KEY` (or `_FILE`) must be set for the Supervisor service and for the session that runs `target add`.
+
+1. Create the computer (Computers API; it pauses by itself when idle and resumes when ssh or a session reaches it): `supervisor-<os>-<arch> factory-computer create omp-factory [--environment <id|name>]`. The same command offers `list`, `get`, `resume`, `reboot` and `delete`.
+2. Authorize a key once. The computer's daemon installs ssh keys only over its encrypted relay channel, which the Factory CLI speaks: `droid computer ssh omp-factory -- true` installs the CLI's key at `~/.factory/.ssh/id_ed25519`; use that key, or append your own public key to `~/.ssh/authorized_keys` on the computer in that session.
+3. Register it: `/supervisor target add omp-factory factory-user@omp-factory --factory-computer omp-factory --ssh-option IdentityFile=~/.factory/.ssh/id_ed25519 --ssh-option HostKeyAlias=factory-omp-factory`. The machine entry stores `factoryComputer`, and every ssh call uses `ProxyCommand=<supervisor binary> factory-tunnel omp-factory`.
+4. Install Node.js (present on the default Factory image) and omp on the computer, then spawn with `machine: omp-factory` as on any host.
+
+Other relay or jump setups use `--proxy-command <command...>` (last on the line) instead of `--factory-computer`; `--ssh-option` accepts `User`, `Port`, `IdentityFile`, `IdentitiesOnly`, `HostKeyAlias`, `UserKnownHostsFile`, `StrictHostKeyChecking`, `HostName` and `ConnectTimeout`. A Factory computer bills compute while it runs; it pauses after idling.
+
+## Self-hosted agent servers (ACP, grok agent, codex app-server)
+
+A machine of kind `acp` runs an [Agent Client Protocol](https://agentclientprotocol.com) agent on one of your hosts and drives it over its stdio: `grok agent stdio`, `devin acp`, `droid exec --output-format acp`, `claude-agent-acp`, `codex-acp`, `gemini --acp`, or any other ACP agent. The Supervisor starts it locally, or over SSH when the entry has `sshHost`. Jobs keep the usual contract, cron runs included.
+
+```json
+{"build-grok": {"kind": "acp", "sshHost": "build-host", "home": "/home/me",
+  "options": {"agent": "grok", "auth_method": "grok.com", "path": ["~/.local/bin"], "cwd": "~/work"}}}
+```
+
+Options: `agent` (`grok`, `devin`, `droid`, `claude`, `codex`, `gemini`) or `command` (argv) plus `args`; `path` (directories put in front of `PATH`); `env` (non-secret variables); `cwd` (default working directory, absolute or `~/` against `home`; a job's `cwd` wins); `model` (set through the agent's `model` config option); `mode`; `effort` (the `thought_level` option); `models` (selectors shown by `machines`); `auth_method` (called with `authenticate` before the first session); `permissions` (`allow`, the default, or `reject`); `mcp_servers`; `poll_interval` (default `2s`); `idle_timeout` (default `30m`).
+
+Credentials: the agent uses its own login on its host. With `token_command` and `token_env` the Supervisor runs the command on its own host each time it starts the agent and passes the printed token (bare, or JSON with `access_token`) in that variable: in the environment locally, as the first stdin line over SSH, never on a command line. Nothing is stored.
+
+The Supervisor advertises no file system or terminal capability, so the agent uses its own tools, and declines elicitations. Steering during a turn queues the message as the next prompt. The agent stays up between turns, so a steer after `done` continues the same session; `cancel`, the deadline or `idle_timeout` stops it, and a later steer (also after a Supervisor restart, which marks a running job `error`) starts it again and resumes the session with `session/resume` or `session/load`. `machines` with the machine lists `sessions` and `models` from the agent and `live` connections.
+
+Kind `grok-agent` is `acp` with `grok agent stdio` as its command; set `auth_method: "grok.com"`, and either log grok in on the host or point `GROK_AUTH_PROVIDER_COMMAND` (in `env`) at a command that prints a token.
+
+Kind `codex-app-server` drives `codex app-server` over its JSON-RPC v2 protocol (`codex app-server generate-json-schema`). A job is a thread: prompts are `turn/start`, steering during a turn is `turn/steer`, cancel is `turn/interrupt`, release is `thread/unsubscribe`. Options: `approval_policy` (default `never`), `sandbox` (default `workspace-write`), `effort`, `approvals` (`decline`, the default, or `accept` for approval requests the policy still raises), and `login` (`api_key` or `chatgpt_tokens` with `token_command`, so the server runs on a credential minted per launch; refresh requests run the command again). Without `login` it uses the Codex login of its host.
+
+Spawn `thinking` (or a `model:level` suffix) sets the effort: `turn/start` effort for codex, the `thought_level` option for ACP agents that offer one (otherwise status shows `effort_note`). It overrides the machine `effort`.
+
 ## Windows
 
 The hub, clients and spawn targets all run on Windows. The bootstrap uses `supervisor-windows-amd64.exe` or `supervisor-windows-arm64.exe` and starts it without a console window. For a Windows spawn target, enable the OpenSSH server and install Node.js and omp on it.
