@@ -146,7 +146,36 @@ func newTestStores(t *testing.T) string {
 		t.Fatalf("newGrokAskStore: %v", err)
 	}
 	globalGrokAsks = asks
+	t.Cleanup(func() { drainTestJobs(t, store) })
 	return tempDir
+}
+
+func drainTestJobs(t *testing.T, store *JobStore) {
+	t.Helper()
+	store.mu.RLock()
+	jobs := make([]*Job, 0, len(store.jobs))
+	for _, job := range store.jobs {
+		jobs = append(jobs, job)
+	}
+	store.mu.RUnlock()
+	deadline := time.After(10 * time.Second)
+	for _, job := range jobs {
+		job.mu.RLock()
+		cancel, done := job.cancelFn, job.monitorDone
+		job.mu.RUnlock()
+		if done == nil {
+			continue
+		}
+		if cancel != nil {
+			cancel()
+		}
+		select {
+		case <-done:
+		case <-deadline:
+			t.Errorf("job %s monitor still running at test cleanup", job.ID)
+			return
+		}
+	}
 }
 
 func callTool(t *testing.T, handler func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error), args map[string]any) (*mcp.CallToolResult, map[string]any) {

@@ -80,6 +80,7 @@ func continueFinishedJob(jobID, mode, text string, source *PromptSource) (map[st
 	tail.mu.Unlock()
 	globalStore.save(tail)
 
+	child.mu.RLock()
 	resp := map[string]any{
 		"job_id":           child.ID,
 		"id":               child.ID,
@@ -91,6 +92,7 @@ func continueFinishedJob(jobID, mode, text string, source *PromptSource) (map[st
 		"session_id":       child.SessionID,
 		"log_path":         child.LogPath,
 	}
+	child.mu.RUnlock()
 	if tailID != jobID {
 
 		resp["requested_job_id"] = jobID
