@@ -22,6 +22,7 @@ type factoryClient struct {
 	apiKey  string
 	keyFile string
 	orgID   string
+	omp     *ompLogin
 	http    *http.Client
 	now     func() time.Time
 	sleep   func(context.Context, time.Duration) error
@@ -59,25 +60,32 @@ func factorySleep(ctx context.Context, d time.Duration) error {
 }
 
 func (c *factoryClient) configured() bool {
-	return c.apiKey != "" || c.keyFile != ""
+	return c.apiKey != "" || c.keyFile != "" || c.omp != nil
 }
 
-func (c *factoryClient) token() (string, error) {
+func (c *factoryClient) credential(ctx context.Context) (token, org string, err error) {
 	if c.apiKey != "" {
-		return c.apiKey, nil
+		return c.apiKey, c.orgID, nil
 	}
 	if c.keyFile == "" {
-		return "", errors.New("Factory credential is not configured: set FACTORY_API_KEY or FACTORY_API_KEY_FILE")
+		if c.omp != nil {
+			cred, err := c.omp.credential(ctx)
+			if err != nil {
+				return "", "", fmt.Errorf("factory: %w", err)
+			}
+			return cred.secret(), firstNonEmpty(c.orgID, cred.OrgID), nil
+		}
+		return "", "", errors.New("Factory credential is not configured: set FACTORY_API_KEY or FACTORY_API_KEY_FILE")
 	}
 	data, err := os.ReadFile(c.keyFile)
 	if err != nil {
-		return "", fmt.Errorf("read FACTORY_API_KEY_FILE: %w", err)
+		return "", "", fmt.Errorf("read FACTORY_API_KEY_FILE: %w", err)
 	}
 	tok := strings.TrimSpace(string(data))
 	if tok == "" || strings.ContainsAny(tok, " \t\r\n") {
-		return "", errors.New("FACTORY_API_KEY_FILE does not hold a single token")
+		return "", "", errors.New("FACTORY_API_KEY_FILE does not hold a single token")
 	}
-	return tok, nil
+	return tok, c.orgID, nil
 }
 
 type factoryAPIError struct {
@@ -151,7 +159,7 @@ func parseFactoryError(status int, body []byte, header http.Header, now time.Tim
 const factoryMaxAttempts = 4
 
 func (c *factoryClient) do(ctx context.Context, method, path string, query url.Values, body any, out any) error {
-	tok, err := c.token()
+	tok, org, err := c.credential(ctx)
 	if err != nil {
 		return err
 	}
@@ -175,8 +183,8 @@ func (c *factoryClient) do(ctx context.Context, method, path string, query url.V
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		if c.orgID != "" {
-			req.Header.Set("X-Factory-Org-Id", c.orgID)
+		if org != "" {
+			req.Header.Set("X-Factory-Org-Id", org)
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {

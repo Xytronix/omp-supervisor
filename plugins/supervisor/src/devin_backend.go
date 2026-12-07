@@ -37,6 +37,8 @@ type devinRun struct {
 	Messages      []devinMessage     `json:"messages,omitempty"`
 	Canceled      bool               `json:"canceled,omitempty"`
 	Archived      bool               `json:"archived,omitempty"`
+
+	CredentialID int64 `json:"credential_id,omitempty"`
 }
 
 type devinBackend struct {
@@ -67,10 +69,17 @@ func newDevinAgentBackend(alias string, options map[string]any) (agentBackend, e
 		sessionTokenFile: devinSetting(options, "session_token_file", "DEVIN_SESSION_TOKEN_FILE"),
 	}
 	if !auth.configured() {
-		if options == nil {
-			return nil, nil
+		login, err := newOmpLogin("devin", options)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("no Devin credential: set %s (service user or personal API key)", keyEnv)
+		if login == nil {
+			if options == nil {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("no Devin credential: set %s (service user or personal API key)%s", keyEnv, ompLoginHint("devin"))
+		}
+		auth.omp = login
 	}
 	c := newDevinClient(firstNonEmpty(devinSetting(options, "api_url", "DEVIN_API_URL"), devinDefaultAPIURL), auth)
 	c.orgID = devinSetting(options, "org_id", "DEVIN_ORG_ID")
@@ -102,7 +111,15 @@ func newDevinAgentBackend(alias string, options map[string]any) (agentBackend, e
 func (b *devinBackend) Kind() string                { return "devin" }
 func (b *devinBackend) PollInterval() time.Duration { return b.pollInterval }
 func (b *devinBackend) Models() []string            { return append([]string(nil), devinModes...) }
-func (b *devinBackend) Inventories() []string       { return append([]string(nil), devinInventories...) }
+func (b *devinBackend) usesOmpLogin() bool          { return b.client.auth.omp != nil }
+
+func (b *devinBackend) Inventories() []string {
+	out := append([]string(nil), devinInventories...)
+	if b.usesOmpLogin() {
+		out = append(out, "accounts")
+	}
+	return out
+}
 
 func devinOption(args map[string]any, key string) (any, bool) {
 	if opts, ok := args["options"].(map[string]any); ok {
@@ -249,6 +266,9 @@ func (r *devinRun) report() string {
 func (r *devinRun) snapshot() backendSnapshot {
 	status, detail := r.jobStatus()
 	fields := map[string]any{"url": r.URL, "devin_status": r.Status}
+	if r.CredentialID != 0 {
+		fields["credential_id"] = r.CredentialID
+	}
 	if r.Mode != "" {
 		fields["devin_mode"] = r.Mode
 	}
@@ -269,12 +289,12 @@ func (r *devinRun) snapshot() backendSnapshot {
 	return backendSnapshot{Status: status, Detail: detail, SessionID: r.SessionID, Model: model, Report: r.report(), Fields: fields, Usage: usage}
 }
 
-func decodeDevinRun(state json.RawMessage) (*devinRun, error) {
+func decodeDevinRun(ctx context.Context, state json.RawMessage) (context.Context, *devinRun, error) {
 	var run devinRun
 	if err := json.Unmarshal(state, &run); err != nil || run.SessionID == "" {
-		return nil, fmt.Errorf("devin: job state is unreadable")
+		return ctx, nil, fmt.Errorf("devin: job state is unreadable")
 	}
-	return &run, nil
+	return withOmpLogin(ctx, run.CredentialID), &run, nil
 }
 
 func (r *devinRun) encode() (json.RawMessage, backendSnapshot, error) {
@@ -283,6 +303,10 @@ func (r *devinRun) encode() (json.RawMessage, backendSnapshot, error) {
 }
 
 func (b *devinBackend) Spawn(ctx context.Context, spec backendSpawnSpec) (json.RawMessage, backendSnapshot, error) {
+	ctx, credID, err := b.client.auth.omp.pin(ctx, spec.Options)
+	if err != nil {
+		return nil, backendSnapshot{}, fmt.Errorf("devin: %w", err)
+	}
 	req, err := b.devinSpawnRequest(spec.Options, spec.Prompt, spec.Model, spec.Title, spec.JobID)
 	if err != nil {
 		return nil, backendSnapshot{}, err
@@ -291,7 +315,7 @@ func (b *devinBackend) Spawn(ctx context.Context, spec backendSpawnSpec) (json.R
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
-	run := &devinRun{SessionID: s.SessionID, Mode: req.DevinMode}
+	run := &devinRun{SessionID: s.SessionID, Mode: req.DevinMode, CredentialID: credID}
 	if req.MaxACULimit != nil {
 		run.MaxACULimit = *req.MaxACULimit
 	}
@@ -303,6 +327,10 @@ func (b *devinBackend) Resume(ctx context.Context, sessionID string, spec backen
 	if _, err := devinModeFor(spec.Model); err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	ctx, credID, err := b.client.auth.omp.pin(ctx, spec.Options)
+	if err != nil {
+		return nil, backendSnapshot{}, fmt.Errorf("devin: %w", err)
+	}
 	_, cursor, err := b.client.listMessages(ctx, sessionID, "")
 	if err != nil {
 		return nil, backendSnapshot{}, err
@@ -311,14 +339,14 @@ func (b *devinBackend) Resume(ctx context.Context, sessionID string, spec backen
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
-	run := &devinRun{SessionID: sessionID, Cursor: cursor}
+	run := &devinRun{SessionID: sessionID, Cursor: cursor, CredentialID: credID}
 	run.observe(s)
 	run.Status, run.StatusDetail = "running", "working"
 	return run.encode()
 }
 
 func (b *devinBackend) Refresh(ctx context.Context, state json.RawMessage) (json.RawMessage, backendSnapshot, []backendEvent, error) {
-	run, err := decodeDevinRun(state)
+	ctx, run, err := decodeDevinRun(ctx, state)
 	if err != nil {
 		return nil, backendSnapshot{}, nil, err
 	}
@@ -341,7 +369,7 @@ func (b *devinBackend) Refresh(ctx context.Context, state json.RawMessage) (json
 }
 
 func (b *devinBackend) Steer(ctx context.Context, state json.RawMessage, message string) (json.RawMessage, backendSnapshot, error) {
-	run, err := decodeDevinRun(state)
+	ctx, run, err := decodeDevinRun(ctx, state)
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
@@ -358,7 +386,7 @@ func (b *devinBackend) Steer(ctx context.Context, state json.RawMessage, message
 }
 
 func (b *devinBackend) Result(ctx context.Context, state json.RawMessage) (json.RawMessage, backendSnapshot, map[string]any, error) {
-	run, err := decodeDevinRun(state)
+	ctx, run, err := decodeDevinRun(ctx, state)
 	if err != nil {
 		return nil, backendSnapshot{}, nil, err
 	}
@@ -389,7 +417,7 @@ func (b *devinBackend) Result(ctx context.Context, state json.RawMessage) (json.
 }
 
 func (b *devinBackend) Cancel(ctx context.Context, state json.RawMessage) (json.RawMessage, backendSnapshot, error) {
-	run, err := decodeDevinRun(state)
+	ctx, run, err := decodeDevinRun(ctx, state)
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
@@ -429,6 +457,13 @@ func devinTime(v int64) time.Time {
 }
 
 func (b *devinBackend) List(ctx context.Context, what string, args map[string]any) (any, error) {
+	if what == "accounts" && b.usesOmpLogin() {
+		return b.client.auth.omp.accounts(ctx)
+	}
+	ctx, _, err := b.client.auth.omp.pin(ctx, args)
+	if err != nil {
+		return nil, fmt.Errorf("devin: %w", err)
+	}
 	limit := getIntArg(args, "limit", 50)
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -492,7 +527,7 @@ func (b *devinBackend) List(ctx context.Context, what string, args map[string]an
 		err = b.client.do(ctx, http.MethodGet, "/v3beta1/organizations/"+url.PathEscape(org)+"/default-platform", nil, nil, &out)
 		return out, err
 	default:
-		return nil, fmt.Errorf("unknown Devin inventory %q; use one of %s", what, strings.Join(devinInventories, ", "))
+		return nil, fmt.Errorf("unknown Devin inventory %q; use one of %s", what, strings.Join(b.Inventories(), ", "))
 	}
 	items, err := b.client.listOrgItems(ctx, path, q, limit)
 	if err != nil {

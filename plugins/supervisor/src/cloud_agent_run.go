@@ -30,11 +30,18 @@ func (v keyedVendor) build(options map[string]any) (*cloudHTTP, time.Duration, e
 		keyEnv = v.keyEnv
 	}
 	keys := cloudKeySource{envName: keyEnv, fileName: cloudSetting(options, "api_key_file", keyEnv+"_FILE")}
+	var login *ompLogin
 	if !keys.configured() {
-		if options == nil {
-			return nil, 0, nil
+		var err error
+		if login, err = newOmpLogin(v.kind, options); err != nil {
+			return nil, 0, err
 		}
-		return nil, 0, fmt.Errorf("no %s key: set %s or %s_FILE", v.label, keyEnv, keyEnv)
+		if login == nil {
+			if options == nil {
+				return nil, 0, nil
+			}
+			return nil, 0, fmt.Errorf("no %s key: set %s or %s_FILE%s", v.label, keyEnv, keyEnv, ompLoginHint(v.kind))
+		}
 	}
 	interval, err := cloudPollInterval(options, v.intervalEnv, v.interval)
 	if err != nil {
@@ -44,8 +51,17 @@ func (v keyedVendor) build(options map[string]any) (*cloudHTTP, time.Duration, e
 	if base == "" {
 		base = v.defaultURL
 	}
-	client := newCloudHTTP(v.kind, base, func(context.Context) (http.Header, error) {
-		key, err := keys.key()
+	client := newCloudHTTP(v.kind, base, func(ctx context.Context) (http.Header, error) {
+		var key string
+		var err error
+		if login != nil {
+			var cred brokerCredential
+			if cred, err = login.credential(ctx); err == nil {
+				key = cred.secret()
+			}
+		} else {
+			key, err = keys.key()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", v.kind, err)
 		}
@@ -60,6 +76,7 @@ func (v keyedVendor) build(options map[string]any) (*cloudHTTP, time.Duration, e
 		}
 		return h, nil
 	})
+	client.login = login
 	return client, interval, nil
 }
 
@@ -82,6 +99,8 @@ type agentRun struct {
 	Usage    *backendUsage     `json:"usage,omitempty"`
 
 	AwaitTurn bool `json:"await_turn,omitempty"`
+
+	CredentialID int64 `json:"credential_id,omitempty"`
 }
 
 func decodeAgentRun(kind string, state json.RawMessage) (*agentRun, error) {
@@ -158,6 +177,9 @@ func (r *agentRun) snapshot(kind string) backendSnapshot {
 	fields := map[string]any{kind + "_state": r.State}
 	if r.URL != "" {
 		fields["url"] = r.URL
+	}
+	if r.CredentialID != 0 {
+		fields["credential_id"] = r.CredentialID
 	}
 	if len(r.PRs) > 0 {
 		fields["pull_requests"] = append([]string(nil), r.PRs...)

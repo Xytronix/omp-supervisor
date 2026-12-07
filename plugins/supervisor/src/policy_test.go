@@ -12,6 +12,12 @@ import (
 
 func TestMain(m *testing.M) {
 	loadMachinePolicy = func(context.Context, *remoteMachine) (*modelPolicy, error) { return nil, nil }
+
+	ompConfigRoot = func() string { return "" }
+	for _, env := range []string{"SUPERVISOR_AUTH_BROKER_URL", "OMP_AUTH_BROKER_URL", "SUPERVISOR_AUTH_BROKER_TOKEN", "OMP_AUTH_BROKER_TOKEN",
+		"SUPERVISOR_AUTH_BROKER_TOKEN_FILE", "PI_CODING_AGENT_DIR"} {
+		os.Unsetenv(env)
+	}
 	os.Exit(m.Run())
 }
 

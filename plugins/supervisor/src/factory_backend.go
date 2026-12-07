@@ -45,10 +45,17 @@ func newFactoryAgentBackend(alias string, options map[string]any) (agentBackend,
 		c.apiKey = strings.TrimSpace(os.Getenv(keyEnv))
 	}
 	if !c.configured() {
-		if options == nil {
-			return nil, nil
+		login, err := newOmpLogin("factory", options)
+		if err != nil {
+			return nil, err
 		}
-		return nil, errors.New("no Factory credential: set FACTORY_API_KEY (an API key from app.factory.ai) or FACTORY_API_KEY_FILE")
+		if login == nil {
+			if options == nil {
+				return nil, nil
+			}
+			return nil, errors.New("no Factory credential: set FACTORY_API_KEY (an API key from app.factory.ai) or FACTORY_API_KEY_FILE" + ompLoginHint("factory"))
+		}
+		c.omp = login
 	}
 	if u := factorySetting(options, "api_url", ""); u != "" {
 		c.baseURL = strings.TrimRight(u, "/")
@@ -69,8 +76,13 @@ func newFactoryAgentBackend(alias string, options map[string]any) (agentBackend,
 
 func (b *factoryBackend) Kind() string                { return "factory" }
 func (b *factoryBackend) PollInterval() time.Duration { return b.pollInterval }
+func (b *factoryBackend) usesOmpLogin() bool          { return b.client.omp != nil }
 func (b *factoryBackend) Inventories() []string {
-	return append([]string(nil), factoryInventories...)
+	out := append([]string(nil), factoryInventories...)
+	if b.usesOmpLogin() {
+		out = append(out, "accounts")
+	}
+	return out
 }
 
 func (b *factoryBackend) Models() []string {
@@ -154,6 +166,9 @@ func (b *factoryBackend) snapshot(s *factoryJobState) backendSnapshot {
 		"approval_policy":     s.Policy,
 		"session_url":         "https://app.factory.ai/sessions/" + s.SessionID,
 	}
+	if s.CredentialID != 0 {
+		fields["credential_id"] = s.CredentialID
+	}
 	if s.FreshComputer {
 		fields["fresh_computer"] = true
 		fields["computer_kept"] = s.Keep
@@ -198,10 +213,15 @@ func (b *factoryBackend) Spawn(ctx context.Context, spec backendSpawnSpec) (json
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	ctx, credID, err := b.client.omp.pin(ctx, spec.Options)
+	if err != nil {
+		return nil, backendSnapshot{}, fmt.Errorf("factory: %w", err)
+	}
 	s, _, err := factoryStart(ctx, b.client, fs)
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	s.CredentialID = credID
 	return b.encode(s)
 }
 
@@ -211,10 +231,15 @@ func (b *factoryBackend) Resume(ctx context.Context, sessionID string, spec back
 		return nil, backendSnapshot{}, err
 	}
 	fs.Session, fs.Computer, fs.Environment, fs.Model, fs.ReasoningEffort = sessionID, "", "", "", ""
+	ctx, credID, err := b.client.omp.pin(ctx, spec.Options)
+	if err != nil {
+		return nil, backendSnapshot{}, fmt.Errorf("factory: %w", err)
+	}
 	s, _, err := factoryStart(ctx, b.client, fs)
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	s.CredentialID = credID
 	return b.encode(s)
 }
 
@@ -223,6 +248,7 @@ func (b *factoryBackend) Refresh(ctx context.Context, state json.RawMessage) (js
 	if err != nil {
 		return nil, backendSnapshot{}, nil, err
 	}
+	ctx = withOmpLogin(ctx, s.CredentialID)
 	events, done, pollErr := factoryPoll(ctx, b.client, s)
 	if done {
 		more, err := factoryCleanup(ctx, b.client, s)
@@ -241,6 +267,7 @@ func (b *factoryBackend) Steer(ctx context.Context, state json.RawMessage, messa
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	ctx = withOmpLogin(ctx, s.CredentialID)
 	if _, _, err := factorySteer(ctx, b.client, s, message); err != nil {
 		return nil, backendSnapshot{}, err
 	}
@@ -252,6 +279,7 @@ func (b *factoryBackend) Result(ctx context.Context, state json.RawMessage) (jso
 	if err != nil {
 		return nil, backendSnapshot{}, nil, err
 	}
+	ctx = withOmpLogin(ctx, s.CredentialID)
 	if !factoryTerminal(s.Status) {
 		if _, done, err := factoryPoll(ctx, b.client, s); err == nil && done {
 			_, _ = factoryCleanup(ctx, b.client, s)
@@ -270,6 +298,7 @@ func (b *factoryBackend) Cancel(ctx context.Context, state json.RawMessage) (jso
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	ctx = withOmpLogin(ctx, s.CredentialID)
 	_, cancelErr := factoryCancel(ctx, b.client, s)
 	raw, snap, err := b.encode(s)
 	if err != nil {
@@ -279,6 +308,13 @@ func (b *factoryBackend) Cancel(ctx context.Context, state json.RawMessage) (jso
 }
 
 func (b *factoryBackend) List(ctx context.Context, what string, args map[string]any) (any, error) {
+	if what == "accounts" && b.usesOmpLogin() {
+		return b.client.omp.accounts(ctx)
+	}
+	ctx, _, err := b.client.omp.pin(ctx, args)
+	if err != nil {
+		return nil, fmt.Errorf("factory: %w", err)
+	}
 	switch what {
 	case "", "sessions":
 		var out struct {
@@ -299,6 +335,6 @@ func (b *factoryBackend) List(ctx context.Context, what string, args map[string]
 	case "environments":
 		return b.client.listEnvironments(ctx)
 	default:
-		return nil, fmt.Errorf("unknown Factory inventory %q (%s)", what, strings.Join(factoryInventories, ", "))
+		return nil, fmt.Errorf("unknown Factory inventory %q (%s)", what, strings.Join(b.Inventories(), ", "))
 	}
 }

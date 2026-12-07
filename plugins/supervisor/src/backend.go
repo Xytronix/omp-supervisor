@@ -78,8 +78,8 @@ var backendKindDescriptions = map[string]string{
 
 var backendSpawnOptions = map[string][]string{
 	"devin": {"repos", "playbook_id", "child_playbook_id", "knowledge_ids", "secret_ids", "secret_env", "attachment_urls",
-		"session_links", "tags", "max_acu_limit", "platform", "resumable", "memory_enabled", "structured_output_schema"},
-	"factory":          {"session", "computer", "environment", "reasoning_effort", "autonomy", "keep", "approval_policy"},
+		"session_links", "tags", "max_acu_limit", "platform", "resumable", "memory_enabled", "structured_output_schema", "credential_id", "account"},
+	"factory":          {"session", "computer", "environment", "reasoning_effort", "autonomy", "keep", "approval_policy", "credential_id", "account"},
 	"cursor":           {"repos", "repo", "ref", "branch", "auto_create_pr", "work_on_current_branch", "skip_reviewer_request", "mode", "env_type", "env_name", "secret_env", "mcp_servers", "model_params"},
 	"grok-cloud":       {"repos", "repo", "ref", "branch", "auto_create_pr", "work_on_current_branch", "skip_reviewer_request", "mode", "env_type", "env_name", "secret_env", "mcp_servers", "model_params"},
 	"jules":            {"source", "repo", "repos", "branch", "auto_create_pr", "require_plan_approval"},
@@ -89,7 +89,7 @@ var backendSpawnOptions = map[string][]string{
 	"warp":             {"environment_id", "mode", "skill"},
 	"amp":              {"project", "agent_mode", "orb_size", "orb_provider", "orb_sandbox", "space_id", "labels"},
 	"codegen":          {"repo_id", "agent_type"},
-	"kimi-agents":      {"repo", "repos", "branch", "mount_path", "github_token_env"},
+	"kimi-agents":      {"repo", "repos", "branch", "mount_path", "github_token_env", "credential_id", "account"},
 	"acp":              {},
 	"codex-app-server": {},
 	"grok-agent":       {},
@@ -199,6 +199,11 @@ func cachedBackend(alias, kind string, options map[string]any, configured bool) 
 	}
 	if b == nil {
 		return nil, nil
+	}
+	if options == nil && !configured {
+		if o, ok := b.(ompLoginBacked); ok && o.usesOmpLogin() {
+			return b, nil
+		}
 	}
 	backendCache[key] = b
 	return b, nil

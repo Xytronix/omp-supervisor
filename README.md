@@ -212,7 +212,7 @@ The `--factory-computer` flag saves `factoryComputer` in `machines.json`, `--ssh
 
 ### Cloud agent backends
 
-Cloud backends need no vendor CLI on your machine or on the hub host at job time. Every cloud backend talks HTTPS directly from the hub host using credentials in its environment or key files.
+Cloud backends need no vendor CLI on your machine or on the hub host at job time. Every cloud backend talks HTTPS directly from the hub host using credentials in its environment or key files, or, for `devin`, `factory`, and `kimi-agents`, the matching omp login (see [Credentials from omp logins](#credentials-from-omp-logins)).
 
 Cloud backend jobs follow the same job contract: `remote` op `spawn` returns a `sub_` ID, and `status`, `events`, `result`, `steer`/`message`, `cancel`, `maxTime`, and completion delivery all work. The Supervisor polls the vendor API and writes transcript entries into the job's `events` log.
 
@@ -222,14 +222,29 @@ Each backend advertises its capabilities in `machines` under `capabilities.backe
 - If a backend lacks `cancel`, `cancel` and deadlines stop local tracking only. The job status sets `vendor_cancel` to explain that the remote job continues running, and `released` is `false`.
 - Call `remote` op `machines` with `machine` set to a backend to inspect its models and inventory names; pass `inventory` to list one inventory.
 
-Setting a vendor's API key in the Supervisor environment makes that backend appear in `machines` under its kind name with no `machines.json` entry. Add an entry in `machines.json` to rename a machine, configure multiple accounts or organizations, set defaults, or attach a `policy` block. Never put raw secrets in `machines.json`; use `api_key_env` or `api_key_file` instead.
+Setting a vendor's API key in the Supervisor environment makes that backend appear in `machines` under its kind name with no `machines.json` entry; an omp API key login that the vendor accepts does the same. Add an entry in `machines.json` to rename a machine, configure multiple accounts or organizations, set defaults, attach a `policy` block, or run a backend on an omp subscription login. Never put raw secrets in `machines.json`; use `api_key_env` or `api_key_file` instead.
+
+#### Credentials from omp logins
+
+If you run `omp` with the omp auth broker, the Supervisor can use your omp logins instead of separate vendor keys. When a backend has no explicit key (environment variable, key file, or the variable named by `api_key_env`), it reads the matching omp login from the broker. An explicit key always wins, and the broker is then never read. Each mapping was checked against the vendor's agent API with a read-only call:
+
+| Kind | omp provider | Credential | Listed in `machines` without an entry | Sent as |
+| --- | --- | --- | --- | --- |
+| `devin` | `devin` (also logins made with `devin-cli`, `devin-manual`, `devin-windsurf`) | OAuth login | No | `Bearer devin-session-token$<token>`; the organization comes from `GET /v3/self` per login |
+| `factory` | `factory-droid` | OAuth login | No | `Bearer <token>` plus `X-Factory-Org-Id` from the login (unless `FACTORY_ORG_ID` is set) |
+| `kimi-agents` | `moonshot` | API key | Yes, like `KIMI_API_KEY` | `Bearer <key>` |
+
+- **Quota rule:** a subscription OAuth login spends plan quota, so it serves only a machine that has a `machines.json` entry (for example `{"devin": {"kind": "devin"}}`). A plain API key also enables the machine under its kind name while the broker holds one, the same way an environment key does. The broker answer for `machines` is cached for 30 seconds.
+- **Choosing a login:** `credential_id` or `account` (email, identity key, or account ID) in machine `options` pins one login; the same keys in spawn `options` pin it per job. Without either, the first login without an active block is used. The job records only the credential ID (`credential_id` in `status`), and every later poll, steer, result, and cancel uses that login. The `accounts` inventory lists the logins (IDs, email, account ID, blocked flag; never tokens).
+- **Finding the broker:** `auth_broker_url` in machine `options`, else `SUPERVISOR_AUTH_BROKER_URL`, else `OMP_AUTH_BROKER_URL`, else `auth.broker.url` in omp's `~/.omp/agent/config.yml`, else `http://127.0.0.1:8765` (where `omp auth-broker serve` listens by default) when a broker bearer token is available. The bearer comes from `SUPERVISOR_AUTH_BROKER_TOKEN`, `OMP_AUTH_BROKER_TOKEN`, `auth_broker_token_file` / `SUPERVISOR_AUTH_BROKER_TOKEN_FILE`, `auth.broker.token` in omp's `config.yml`, or `~/.omp/auth-broker.token` (created by `omp auth-broker token`). A hub on the same host as `omp auth-broker serve` therefore needs no extra configuration.
+- **Still need their own key:** `cursor` and `grok-cloud` accept only dashboard API keys (the omp `cursor` and `xai-grok-build` logins get `Invalid User API Key`); `copilot` needs repository write access, while the omp `github-copilot` login is granted `read:user` only; `jules` needs a Jules API key (the omp Google logins are refused because the Jules API is not enabled in their projects); `kimi-agents` refuses the omp `kimi-code` login; `openhands`, `ona`, `warp`, `amp`, and `codegen` have no omp provider.
 
 #### Devin (`devin`)
 
 Uses the Devin v3 API (`https://api.devin.ai`).
 
 - **Environment variables:** `DEVIN_API_KEY` (service user key `cog_...` or personal API key, preferred), optional `DEVIN_ORG_ID` (looked up via `GET /v3/self` when unset), `DEVIN_DEFAULT_MODE` (`lite`, `normal`, `fast`, `fusion`, `ultra`, `fast-ultra`, `swe-2-medium`, `swe-2-high`, `swe-2-max`), `DEVIN_MAX_ACU_LIMIT`, `DEVIN_POLL_INTERVAL` (default `15s`), `DEVIN_API_URL`. Optional CLI-derived login alternative: `DEVIN_SESSION_TOKEN` or `DEVIN_SESSION_TOKEN_FILE` (re-read on every request; sent as `devin-session-token$<token>`, prefer `DEVIN_API_KEY`).
-- **Machine options (`machines.json`):** `api_key_env`, `session_token_env`, `session_token_file`, `api_url`, `org_id`, `default_mode`, `max_acu_limit`, `poll_interval`.
+- **Machine options (`machines.json`):** `api_key_env`, `session_token_env`, `session_token_file`, `api_url`, `org_id`, `default_mode`, `max_acu_limit`, `poll_interval`, `credential_id`, `account`. Without a key or session token, an entry runs on your omp `devin` login.
 
 ```json
 {
@@ -245,9 +260,9 @@ Uses the Devin v3 API (`https://api.devin.ai`).
 }
 ```
 
-- **Spawn arguments and options:** `model` picks the Devin mode. `sessionId` messages an existing Devin session. `options` accepts `repos`, `playbook_id`, `child_playbook_id`, `knowledge_ids`, `secret_ids`, `secret_env` (names of hub environment variables sent once as session secrets), `attachment_urls`, `session_links`, `tags`, `max_acu_limit`, `platform`, `resumable`, `memory_enabled`, and `structured_output_schema`.
+- **Spawn arguments and options:** `model` picks the Devin mode. `sessionId` messages an existing Devin session. `options` accepts `repos`, `playbook_id`, `child_playbook_id`, `knowledge_ids`, `secret_ids`, `secret_env` (names of hub environment variables sent once as session secrets), `attachment_urls`, `session_links`, `tags`, `max_acu_limit`, `platform`, `resumable`, `memory_enabled`, `structured_output_schema`, `credential_id`, and `account` (omp login for this job).
 - **Lifecycle and output:** `new`, `claimed`, `resuming`, and `running` map to `running`; finished, waiting for user, or `suspended` for inactivity map to `done`; `suspended` for quota or credit reasons maps to `error`. Steering a `done` job reopens the session. `cancel` and deadlines terminate and archive the session. Requests honor `Retry-After` on 429, and session creation is never retried after a server error. `status` and `result` include `status_detail`, `url`, `pull_requests`, and `usage` (`unit: "acu"`); `result` adds attachments and structured output.
-- **Inventories:** `sessions`, `session` (via `session` op with `sessionId`), `playbooks`, `knowledge`, `secrets` (metadata only), `snapshots`, `blueprints`, `platform`.
+- **Inventories:** `sessions`, `session` (via `session` op with `sessionId`), `playbooks`, `knowledge`, `secrets` (metadata only), `snapshots`, `blueprints`, `platform`, plus `accounts` on an omp login.
 
 #### Cursor and Grok Build Cloud Agents (`cursor`, `grok-cloud`)
 
@@ -264,7 +279,7 @@ One backend serves both: Grok Build Cloud Agents uses the Cursor Cloud Agents v1
 Runs a job as a headless Droid turn through the Execute API (`https://api.factory.ai`) and polls the Sessions API.
 
 - **Environment variables:** `FACTORY_API_KEY` or `FACTORY_API_KEY_FILE` (re-read on every request), optional `FACTORY_ORG_ID` (for login tokens; API keys ignore it), `FACTORY_API_URL`, `FACTORY_POLL_INTERVAL` (default `5s`), `FACTORY_APPROVAL_POLICY`.
-- **Machine options:** `api_key_env`, `environment`, `computer`, `session`, `keep`, `approval_policy`, `autonomy`, `reasoning_effort`, `poll_interval`.
+- **Machine options:** `api_key_env`, `environment`, `computer`, `session`, `keep`, `approval_policy`, `autonomy`, `reasoning_effort`, `poll_interval`, `credential_id`, `account`. Without a key, an entry runs on your omp `factory-droid` login in the organization that login was made for.
 
 ```json
 {
@@ -279,13 +294,13 @@ Runs a job as a headless Droid turn through the Execute API (`https://api.factor
 }
 ```
 
-- **Spawn arguments and options:** Target resolution checks `session` (same as `sessionId`), then `computer` (by ID or name), then `environment` (fresh computer from that Environment, or the org default). `model` takes a Factory model ID or `model:effort`; `reasoning_effort` sets effort explicitly on new sessions. `autonomy` (`off`, `low`, `medium`, `high`) applies after start. Fresh computers are deleted on completion or cancellation unless `keep: true` is set; existing computers and sessions are never deleted. `cancel` interrupts the running turn.
+- **Spawn arguments and options:** Target resolution checks `session` (same as `sessionId`), then `computer` (by ID or name), then `environment` (fresh computer from that Environment, or the org default). `model` takes a Factory model ID or `model:effort`; `reasoning_effort` sets effort explicitly on new sessions. `autonomy` (`off`, `low`, `medium`, `high`) applies after start. Fresh computers are deleted on completion or cancellation unless `keep: true` is set; existing computers and sessions are never deleted. `cancel` interrupts the running turn. `credential_id` or `account` pick the omp login for this job.
 - **Approval policies (`approval_policy`):**
   - `read-only` (default): approves `low`-impact exec, MCP, script, and sandbox read calls once; denies writes, patches, edits, missions, and higher-impact commands; cancels AskUser prompts.
   - `escalate`: approves read-only calls and leaves others pending in `pending_approvals` on `status` (with `status_detail` set to `waiting_approval`). Answer them with `steer` using `approve` or `deny` (optionally followed by a request ID). Any other `steer` text sends a follow-up turn.
   - `deny`: denies every prompt.
   - `approve`: approves every prompt once (never persistent "always" choices).
-- **Output and inventories:** `status` and `result` carry `factory_session_id`, `factory_computer_id`, `session_url`, whether a fresh computer was kept or deleted, and `factoryCredits` usage when reported. If the elicitation API is disabled for your organization, the job notes it once and prompts must be answered in the Factory app. Inventories: `sessions`, `computers`, `environments`.
+- **Output and inventories:** `status` and `result` carry `factory_session_id`, `factory_computer_id`, `session_url`, whether a fresh computer was kept or deleted, and `factoryCredits` usage when reported. If the elicitation API is disabled for your organization, the job notes it once and prompts must be answered in the Factory app. Inventories: `sessions`, `computers`, `environments`, plus `accounts` on an omp login.
 
 #### Other cloud agents
 
@@ -300,7 +315,7 @@ Each backend below uses one API key (and `_FILE` variant re-read on every reques
 | `warp` | Warp Oz agent runs (`app.warp.dev/api/v1`) | `WARP_API_KEY` (optional `WARP_TEAM_UID`, `WARP_ENVIRONMENT_ID`; machine options `team_uid`, `environment_id`) | `POST /agent/runs`: `environment_id`, `mode` (`normal`, `plan`, `orchestrate`), `skill` | `followups` | `cancel` | `10s` | `sessions`, `environments`, `models` |
 | `amp` | Amp External API v2 (`ampcode.com/api/v2`) | `AMP_API_KEY` (optional `AMP_PROJECT`) | `POST /threads`: `project`, `agent_mode`, `orb_size`, `orb_provider`, `orb_sandbox`, `space_id`, `labels` | `steer` message while working | Untrack only | `10s` | `sessions`, `projects` |
 | `codegen` | Codegen API (`api.codegen.com`) | `CODEGEN_API_KEY`, `CODEGEN_ORG_ID` | `agent/run`: `repo_id`, `agent_type` (`codegen`, `claude_code`); `model` supported | `agent/run/resume` | Untrack only | `15s` | `sessions` |
-| `kimi-agents` | Kimi Hosted Agents (`api.moonshot.ai/v1`, `kimi-api-version` header via `KIMI_API_VERSION`, default `2026-09-01-beta`) | `KIMI_API_KEY`, `KIMI_AGENT_ID`, `KIMI_ENVIRONMENT_ID` | `POST /sessions` + `user.message`: `repo`, `repos`, `branch`, `mount_path`, `github_token_env` | `user.message` | `user.interrupt` | `10s` | `sessions`, `agents`, `environments` |
+| `kimi-agents` | Kimi Hosted Agents (`api.moonshot.ai/v1`, `kimi-api-version` header via `KIMI_API_VERSION`, default `2026-09-01-beta`) | `KIMI_API_KEY` (or an omp `moonshot` API key), `KIMI_AGENT_ID`, `KIMI_ENVIRONMENT_ID` | `POST /sessions` + `user.message`: `repo`, `repos`, `branch`, `mount_path`, `github_token_env`, `credential_id`, `account` | `user.message` | `user.interrupt` | `10s` | `sessions`, `agents`, `environments`, plus `accounts` on an omp key |
 
 When a vendor state pauses for user input (idle thread or pending plan approval), the job transitions to `done` and `steer` reopens it. Collected pull request links appear in `pull_requests`, and `result` carries vendor extras such as Jules patches, OpenHands git changes, Ona outputs, and Amp usage.
 
@@ -575,6 +590,9 @@ Registrations persist under `<SUPERVISOR_DATA_DIR>/agents/`. Without a heartbeat
 | `SUPERVISOR_MCP_AUTH` | `auto` | Server | `/mcp` bearer gate: `auto` (required off loopback), `required`, or `off`. |
 | `SUPERVISOR_POLICY_FILE` | `~/.omp/supervisor/policy.json` | Server | Path to the access policy file. |
 | `SUPERVISOR_REMOTE_MACHINES_FILE` | `~/.omp/supervisor/machines.json` | Server, plugin | Path to the launch machines allowlist. |
+| `SUPERVISOR_AUTH_BROKER_URL`, `OMP_AUTH_BROKER_URL` | omp's `auth.broker.url`, else `http://127.0.0.1:8765` when a broker bearer exists | Server | omp auth broker serving omp logins to `devin`, `factory`, and `kimi-agents`. |
+| `SUPERVISOR_AUTH_BROKER_TOKEN`, `OMP_AUTH_BROKER_TOKEN` | omp's `auth.broker.token` | Server | omp auth broker bearer token. |
+| `SUPERVISOR_AUTH_BROKER_TOKEN_FILE` | `~/.omp/auth-broker.token` | Server | File holding the omp auth broker bearer token. |
 | `SUPERVISOR_RPC_EXIT_GRACE_SECONDS` | `60` | Server | Seconds (`1..3600`) after stdin EOF before signaling an RPC child. |
 | `SUPERVISOR_REGISTRY_TOKEN` | Generated file | Server | Comma-separated enrollment tokens. |
 | `SUPERVISOR_REGISTRY_TOKEN_FILE` | `<data>/registry-token` | Server, plugin | File with enrollment tokens (one per line), merged with env tokens. |
@@ -611,10 +629,10 @@ Every key variable except `DEVIN_API_KEY` supports a `<VAR>_FILE` counterpart th
 
 | Backend | Credential variables | Optional variables |
 | --- | --- | --- |
-| `devin` | `DEVIN_API_KEY` (or `DEVIN_SESSION_TOKEN`, `DEVIN_SESSION_TOKEN_FILE`) | `DEVIN_ORG_ID`, `DEVIN_DEFAULT_MODE`, `DEVIN_MAX_ACU_LIMIT`, `DEVIN_API_URL`, `DEVIN_POLL_INTERVAL` (`15s`) |
+| `devin` | `DEVIN_API_KEY` (or `DEVIN_SESSION_TOKEN`, `DEVIN_SESSION_TOKEN_FILE`, or the omp `devin` login with a `machines.json` entry) | `DEVIN_ORG_ID`, `DEVIN_DEFAULT_MODE`, `DEVIN_MAX_ACU_LIMIT`, `DEVIN_API_URL`, `DEVIN_POLL_INTERVAL` (`15s`) |
 | `cursor` | `CURSOR_API_KEY`, `CURSOR_API_KEY_FILE` | `CURSOR_API_URL`, `CURSOR_POLL_INTERVAL` (`10s`) |
 | `grok-cloud` | `GROK_CLOUD_API_KEY`, `GROK_CLOUD_API_KEY_FILE` | `GROK_CLOUD_API_URL`, `GROK_CLOUD_POLL_INTERVAL` (`10s`) |
-| `factory` | `FACTORY_API_KEY`, `FACTORY_API_KEY_FILE` | `FACTORY_ORG_ID`, `FACTORY_API_URL`, `FACTORY_POLL_INTERVAL` (`5s`), `FACTORY_APPROVAL_POLICY` (`read-only`) |
+| `factory` | `FACTORY_API_KEY`, `FACTORY_API_KEY_FILE` (or the omp `factory-droid` login with a `machines.json` entry) | `FACTORY_ORG_ID`, `FACTORY_API_URL`, `FACTORY_POLL_INTERVAL` (`5s`), `FACTORY_APPROVAL_POLICY` (`read-only`) |
 | `jules` | `JULES_API_KEY`, `JULES_API_KEY_FILE` | `JULES_API_URL`, `JULES_POLL_INTERVAL` (`15s`) |
 | `copilot` | `COPILOT_AGENT_TOKEN`, `COPILOT_AGENT_TOKEN_FILE` | `COPILOT_AGENT_API_URL`, `COPILOT_AGENT_POLL_INTERVAL` (`20s`) |
 | `openhands` | `OPENHANDS_API_KEY`, `OPENHANDS_API_KEY_FILE` | `OPENHANDS_API_URL`, `OPENHANDS_POLL_INTERVAL` (`15s`) |
@@ -622,7 +640,7 @@ Every key variable except `DEVIN_API_KEY` supports a `<VAR>_FILE` counterpart th
 | `warp` | `WARP_API_KEY`, `WARP_API_KEY_FILE` | `WARP_TEAM_UID`, `WARP_ENVIRONMENT_ID`, `WARP_API_URL`, `WARP_POLL_INTERVAL` (`10s`) |
 | `amp` | `AMP_API_KEY`, `AMP_API_KEY_FILE` | `AMP_PROJECT`, `AMP_API_URL`, `AMP_POLL_INTERVAL` (`10s`) |
 | `codegen` | `CODEGEN_API_KEY`, `CODEGEN_API_KEY_FILE`, `CODEGEN_ORG_ID` | `CODEGEN_API_URL`, `CODEGEN_POLL_INTERVAL` (`15s`) |
-| `kimi-agents` | `KIMI_API_KEY`, `KIMI_API_KEY_FILE`, `KIMI_AGENT_ID`, `KIMI_ENVIRONMENT_ID` | `KIMI_API_URL`, `KIMI_API_VERSION` (`2026-09-01-beta`), `KIMI_POLL_INTERVAL` (`10s`) |
+| `kimi-agents` | `KIMI_API_KEY`, `KIMI_API_KEY_FILE` (or an omp `moonshot` API key), `KIMI_AGENT_ID`, `KIMI_ENVIRONMENT_ID` | `KIMI_API_URL`, `KIMI_API_VERSION` (`2026-09-01-beta`), `KIMI_POLL_INTERVAL` (`10s`) |
 
 ### `machines.json` fields
 

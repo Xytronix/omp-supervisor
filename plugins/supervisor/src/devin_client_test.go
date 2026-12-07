@@ -92,7 +92,7 @@ func TestDevinSessionTokenAuthAndOrgDiscovery(t *testing.T) {
 
 func TestDevinAPIKeyWinsOverSessionToken(t *testing.T) {
 	auth := devinAuth{apiKey: "cog_key", sessionToken: "jwt"}
-	h, err := auth.header()
+	h, err := auth.header(context.Background())
 	if err != nil || h != "Bearer cog_key" || auth.mode() != "api_key" {
 		t.Fatalf("header=%q mode=%q err=%v", h, auth.mode(), err)
 	}

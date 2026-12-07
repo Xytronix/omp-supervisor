@@ -37,7 +37,7 @@ func TestDevinBackendFactoryCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := b.(*devinBackend)
-	if h, _ := d.client.auth.header(); h != "Bearer cog_two" || d.defaultMode != "lite" || d.defaultACU != 3 {
+	if h, _ := d.client.auth.header(context.Background()); h != "Bearer cog_two" || d.defaultMode != "lite" || d.defaultACU != 3 {
 		t.Fatalf("backend = %+v header=%q", d, h)
 	}
 	if _, err := newDevinAgentBackend("devin", map[string]any{"api_key_env": "DEVIN_ORG2_KEY", "default_mode": "gpt"}); err == nil {
@@ -169,7 +169,7 @@ func TestDevinResumeSkipsHistory(t *testing.T) {
 	if err != nil || snap.Status != "running" || snap.Report != "" {
 		t.Fatalf("snap=%+v err=%v", snap, err)
 	}
-	run, _ := decodeDevinRun(st)
+	_, run, _ := decodeDevinRun(context.Background(), st)
 	if run.Cursor != "c1" {
 		t.Fatalf("cursor = %q", run.Cursor)
 	}

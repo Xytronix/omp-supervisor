@@ -28,10 +28,11 @@ type devinAuth struct {
 	apiKey           string
 	sessionToken     string
 	sessionTokenFile string
+	omp              *ompLogin
 }
 
 func (a devinAuth) configured() bool {
-	return a.apiKey != "" || a.sessionToken != "" || a.sessionTokenFile != ""
+	return a.apiKey != "" || a.sessionToken != "" || a.sessionTokenFile != "" || a.omp != nil
 }
 
 func (a devinAuth) mode() string {
@@ -40,21 +41,30 @@ func (a devinAuth) mode() string {
 		return "api_key"
 	case a.sessionToken != "" || a.sessionTokenFile != "":
 		return "session_token"
+	case a.omp != nil:
+		return "omp_login"
 	}
 	return ""
 }
 
-func (a devinAuth) header() (string, error) {
+func (a devinAuth) header(ctx context.Context) (string, error) {
 	if a.apiKey != "" {
 		return "Bearer " + a.apiKey, nil
 	}
 	tok := a.sessionToken
-	if a.sessionTokenFile != "" {
+	switch {
+	case a.sessionTokenFile != "":
 		data, err := os.ReadFile(a.sessionTokenFile)
 		if err != nil {
 			return "", fmt.Errorf("devin: read DEVIN_SESSION_TOKEN_FILE: %w", err)
 		}
 		tok = strings.TrimSpace(string(data))
+	case tok == "" && a.omp != nil:
+		c, err := a.omp.credential(ctx)
+		if err != nil {
+			return "", fmt.Errorf("devin: %w", err)
+		}
+		tok = c.secret()
 	}
 	if tok == "" {
 		return "", errors.New("devin: no credential configured (set DEVIN_API_KEY)")
@@ -72,8 +82,10 @@ type devinClient struct {
 	minSpacing time.Duration
 	sleep      func(context.Context, time.Duration) error
 
-	mu          sync.Mutex
+	mu sync.Mutex
+
 	orgID       string
+	selfOrgs    map[int64]string
 	lastCall    time.Time
 	blockedTill time.Time
 }
@@ -162,7 +174,7 @@ func (c *devinClient) do(ctx context.Context, method, path string, query url.Val
 		if err := c.pace(ctx); err != nil {
 			return err
 		}
-		authz, err := c.auth.header()
+		authz, err := c.auth.header(ctx)
 		if err != nil {
 			return err
 		}
@@ -262,8 +274,12 @@ type devinSelf struct {
 }
 
 func (c *devinClient) org(ctx context.Context) (string, error) {
+	login := pinnedOmpLogin(ctx)
 	c.mu.Lock()
 	org := c.orgID
+	if org == "" {
+		org = c.selfOrgs[login]
+	}
 	c.mu.Unlock()
 	if org != "" {
 		return org, nil
@@ -280,7 +296,10 @@ func (c *devinClient) org(ctx context.Context) (string, error) {
 		return "", errors.New("devin: /v3/self returned no organization; set DEVIN_ORG_ID")
 	}
 	c.mu.Lock()
-	c.orgID = org
+	if c.selfOrgs == nil {
+		c.selfOrgs = map[int64]string{}
+	}
+	c.selfOrgs[login] = org
 	c.mu.Unlock()
 	return org, nil
 }

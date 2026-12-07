@@ -24,6 +24,7 @@ type cloudHTTP struct {
 	maxAttempts int
 	maxWait     time.Duration
 	reauth      func(ctx context.Context) error
+	login       *ompLogin
 }
 
 const cloudMaxBody = 32 << 20

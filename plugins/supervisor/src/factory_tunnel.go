@@ -292,11 +292,11 @@ func openFactoryTunnel(ctx context.Context, c *factoryClient, computer string, p
 	if err != nil {
 		return nil, err
 	}
-	tok, err := c.token()
+	tok, org, err := c.credential(ctx)
 	if err != nil {
 		return nil, err
 	}
-	frame, err := factoryRelayAuthFrame(tok, c.orgID)
+	frame, err := factoryRelayAuthFrame(tok, org)
 	if err != nil {
 		return nil, err
 	}

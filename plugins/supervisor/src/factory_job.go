@@ -58,6 +58,8 @@ type factoryJobState struct {
 
 	Credits float64 `json:"factory_credits,omitempty"`
 	Cleaned bool    `json:"cleaned,omitempty"`
+
+	CredentialID int64 `json:"credential_id,omitempty"`
 }
 
 func factoryTerminal(status string) bool {

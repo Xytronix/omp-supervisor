@@ -67,8 +67,14 @@ func newKimiAgentsBackend(alias string, options map[string]any) (agentBackend, e
 func (b *kimiAgentsBackend) Kind() string                { return kimiAgentsKind }
 func (b *kimiAgentsBackend) PollInterval() time.Duration { return b.pollInterval }
 
+func (b *kimiAgentsBackend) usesOmpLogin() bool { return b.client.login != nil }
+
 func (b *kimiAgentsBackend) Inventories() []string {
-	return append([]string(nil), kimiAgentsInventories...)
+	out := append([]string(nil), kimiAgentsInventories...)
+	if b.usesOmpLogin() {
+		out = append(out, "accounts")
+	}
+	return out
 }
 
 func (b *kimiAgentsBackend) Models() []string {
@@ -185,6 +191,10 @@ func (b *kimiAgentsBackend) Spawn(ctx context.Context, spec backendSpawnSpec) (j
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	ctx, credID, err := b.client.login.pin(ctx, spec.Options)
+	if err != nil {
+		return nil, backendSnapshot{}, fmt.Errorf("%s: %w", kimiAgentsKind, err)
+	}
 	var session kimiAgentsSession
 	if err := b.client.do(ctx, "POST", "/sessions", nil, req, &session); err != nil {
 		return nil, backendSnapshot{}, err
@@ -192,7 +202,7 @@ func (b *kimiAgentsBackend) Spawn(ctx context.Context, spec backendSpawnSpec) (j
 	if session.ID == "" {
 		return nil, backendSnapshot{}, errors.New("kimi-agents: create returned no session id")
 	}
-	r := &agentRun{ID: session.ID, Model: model, State: session.Status}
+	r := &agentRun{ID: session.ID, Model: model, State: session.Status, CredentialID: credID}
 	r.setRef("agent_id", b.agentID)
 	r.setRef("environment_id", b.environmentID)
 	if err := b.send(ctx, r, spec.Prompt); err != nil {
@@ -210,11 +220,15 @@ func (b *kimiAgentsBackend) Resume(ctx context.Context, sessionID string, spec b
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	ctx, credID, err := b.client.login.pin(ctx, spec.Options)
+	if err != nil {
+		return nil, backendSnapshot{}, fmt.Errorf("%s: %w", kimiAgentsKind, err)
+	}
 	var session kimiAgentsSession
 	if err := b.client.do(ctx, "GET", kimiAgentsSessionPath(sessionID), nil, nil, &session); err != nil {
 		return nil, backendSnapshot{}, err
 	}
-	r := &agentRun{ID: sessionID, Model: model, State: session.Status}
+	r := &agentRun{ID: sessionID, Model: model, State: session.Status, CredentialID: credID}
 	if err := b.send(ctx, r, spec.Prompt); err != nil {
 		return nil, backendSnapshot{}, err
 	}
@@ -239,6 +253,7 @@ func (b *kimiAgentsBackend) Refresh(ctx context.Context, state json.RawMessage) 
 	if err != nil {
 		return nil, backendSnapshot{}, nil, err
 	}
+	ctx = withOmpLogin(ctx, r.CredentialID)
 	events, _, err := b.refresh(ctx, r)
 	if err != nil {
 		return nil, backendSnapshot{}, nil, err
@@ -351,6 +366,7 @@ func (b *kimiAgentsBackend) Steer(ctx context.Context, state json.RawMessage, me
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	ctx = withOmpLogin(ctx, r.CredentialID)
 	if err := b.send(ctx, r, message); err != nil {
 		return nil, backendSnapshot{}, err
 	}
@@ -362,6 +378,7 @@ func (b *kimiAgentsBackend) Result(ctx context.Context, state json.RawMessage) (
 	if err != nil {
 		return nil, backendSnapshot{}, nil, err
 	}
+	ctx = withOmpLogin(ctx, r.CredentialID)
 	_, session, err := b.refresh(ctx, r)
 	if err != nil {
 		return nil, backendSnapshot{}, nil, err
@@ -379,6 +396,7 @@ func (b *kimiAgentsBackend) Cancel(ctx context.Context, state json.RawMessage) (
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
+	ctx = withOmpLogin(ctx, r.CredentialID)
 	body := map[string]any{"events": []any{map[string]any{"type": "user.interrupt"}}}
 	if err := b.client.do(ctx, "POST", kimiAgentsSessionPath(r.ID, "events"), nil, body, nil); err != nil && !cloudStatusIs(err, http.StatusNotFound, http.StatusConflict) {
 		return nil, backendSnapshot{}, err
@@ -390,10 +408,17 @@ func (b *kimiAgentsBackend) Cancel(ctx context.Context, state json.RawMessage) (
 }
 
 func (b *kimiAgentsBackend) List(ctx context.Context, what string, args map[string]any) (any, error) {
+	if what == "accounts" && b.usesOmpLogin() {
+		return b.client.login.accounts(ctx)
+	}
 	switch what {
 	case "sessions", "agents", "environments":
 	default:
-		return nil, fmt.Errorf("unknown %s inventory %q; use one of %s", kimiAgentsKind, what, strings.Join(kimiAgentsInventories, ", "))
+		return nil, fmt.Errorf("unknown %s inventory %q; use one of %s", kimiAgentsKind, what, strings.Join(b.Inventories(), ", "))
+	}
+	ctx, _, err := b.client.login.pin(ctx, args)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", kimiAgentsKind, err)
 	}
 	limit := cloudLimit(args, 20, 100)
 	q := url.Values{}
