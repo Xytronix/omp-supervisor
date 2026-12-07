@@ -149,7 +149,9 @@ type Job struct {
 
 	AllowedModels []string `json:"allowed_models,omitempty"`
 	guardTripped  bool
-	Thinking      string `json:"thinking,omitempty"`
+
+	reportPinned bool
+	Thinking     string `json:"thinking,omitempty"`
 
 	ThinkingRequested string `json:"thinking_requested,omitempty"`
 

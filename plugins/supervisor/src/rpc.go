@@ -941,7 +941,9 @@ func (c *rpcChild) noteReport(text string) {
 		return
 	}
 	c.job.mu.Lock()
-	c.job.Report = text
+	if !c.job.reportPinned {
+		c.job.Report = text
+	}
 	c.job.mu.Unlock()
 }
 

@@ -103,6 +103,7 @@ func (s *JobStore) stopRunning(j *Job, exitCode int, message string, replaceRepo
 
 	if j.Steerable && (j.Report == "" || replaceReport) {
 		j.Report = message
+		j.reportPinned = replaceReport
 	}
 	j.deadlineMessage = message
 	pid, child, cancelFn, logPath, steerable := j.PID, j.rpc, j.cancelFn, j.LogPath, j.Steerable
