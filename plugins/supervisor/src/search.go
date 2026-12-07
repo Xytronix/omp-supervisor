@@ -725,10 +725,16 @@ func handleModels(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	if b, alias, err := resolveBackend(getStringArg(args, "machine", "")); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	} else if b != nil {
+		if err := checkMachineVisible(ctx, alias); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		return jsonToolResult(map[string]any{"machine": alias, "kind": b.Kind(), "models": b.Models()})
 	}
 	alias, target, err := modelsMachine(getStringArg(args, "machine", ""))
 	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if err := checkMachineVisible(ctx, alias); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 

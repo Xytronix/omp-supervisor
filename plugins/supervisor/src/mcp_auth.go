@@ -38,7 +38,7 @@ func isLoopbackHost(host string) bool {
 
 func requireMCPBearer(auth *registryAuth, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !auth.acceptsEnrollToken(bearerToken(r)) {
+		if !auth.acceptsEnrollToken(bearerToken(r)) && !acceptsCallerToken(r) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			w.Write([]byte(`{"error":"unauthorized"}`))

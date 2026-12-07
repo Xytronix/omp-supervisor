@@ -183,15 +183,24 @@ type Job struct {
 
 	CaptureArchive *CaptureArchive `json:"capture_archive,omitempty"`
 
-	ContinuedFromJobID string          `json:"continued_from_job_id,omitempty"`
-	ContinuedByJobID   string          `json:"continued_by_job_id,omitempty"`
-	Backend            string          `json:"backend,omitempty"`
-	BackendState       json.RawMessage `json:"backend_state,omitempty"`
-	BackendDetail      string          `json:"backend_detail,omitempty"`
-	BackendFields      map[string]any  `json:"backend_fields,omitempty"`
-	BackendUsage       *backendUsage   `json:"backend_usage,omitempty"`
-	BackendError       string          `json:"backend_error,omitempty"`
-	ackDurable         bool            `json:"-"`
+	ContinuedFromJobID string `json:"continued_from_job_id,omitempty"`
+	ContinuedByJobID   string `json:"continued_by_job_id,omitempty"`
+
+	Backend       string          `json:"backend,omitempty"`
+	BackendState  json.RawMessage `json:"backend_state,omitempty"`
+	BackendDetail string          `json:"backend_detail,omitempty"`
+	BackendFields map[string]any  `json:"backend_fields,omitempty"`
+	BackendUsage  *backendUsage   `json:"backend_usage,omitempty"`
+	BackendError  string          `json:"backend_error,omitempty"`
+
+	Caller string `json:"caller,omitempty"`
+
+	Tools   []string `json:"tools,omitempty"`
+	MaxCost string   `json:"max_cost,omitempty"`
+
+	ModelRules []modelRule `json:"model_rules,omitempty"`
+
+	ackDurable bool `json:"-"`
 
 	archiveMu        sync.Mutex `json:"-"`
 	ackMu            sync.Mutex `json:"-"`
@@ -1145,6 +1154,9 @@ func registerTools(s *server.MCPServer) {
 		}),
 		func(schema map[string]any) { schema["required"] = []string{"kind", "from"} },
 	)
+	callerModelPolicyOption := mcp.WithObject("caller_model_policy",
+		mcp.Description("Runtime-owned; do not set. The calling omp session's own model policy, so a launch never escapes it: {mode: off|report|enforce, models: {provider/id: [efforts]}, routes: [prefix], chain_only: [id], scope: [enabledModels as provider/id or globs]}. Narrows the Supervisor's access policy, never widens it."),
+	)
 
 	runTool := mcp.NewTool("run",
 		mcp.WithDescription("Launch, resume or continue a child OMP process on a machine from machines (launch targets, not live session IDs). Remote jobs use RPC and remain steerable."),
@@ -1170,6 +1182,9 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("parent_tool_call_id", mcp.Description("Spawning parent tool call identity (linkage only)")),
 		mcp.WithArray("secondary_parents", mcp.Description("Additional sessions allowed to observe this job and collect its result. Each entry is a root session id or {root_session_id, session_id|parent_agent_id}. The owning parent's own root_session_id is ignored. Observation only: only the owning parent_* identity may steer, cancel, or ack_capture.")),
 		mcp.WithArray("parents", mcp.Description("Alias for secondary_parents")),
+		mcp.WithArray("tools", mcp.Description("Allowlist of omp tool names the job may use (omp --tools); the access policy may cap it further, and an omitted list then becomes the cap"), mcp.WithStringItems()),
+		mcp.WithString("max_cost", mcp.Description("USD budget for the job (omp --max-cost); omp hosts only")),
+		callerModelPolicyOption,
 	)
 	s.AddTool(runTool, handleRun)
 
@@ -1287,6 +1302,7 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("parent_agent_id", mcp.Description("Originating agent for this follow-up (linkage only; not inherited from the target job)")),
 		mcp.WithBoolean("notify_on_completion", mcp.Description("Opt in to one completion webhook to an exact configured grok-* parent_agent_id (default: false; not inherited)")),
 		fallbackOption,
+		callerModelPolicyOption,
 	)
 	s.AddTool(scheduleTool, handleSchedule)
 
@@ -1302,6 +1318,7 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("model", mcp.Description("create/update: model selector or @role, checked on the destination like run")),
 		mcp.WithString("thinking", mcp.Description("create/update: reasoning effort")),
 		fallbackOption,
+		callerModelPolicyOption,
 		mcp.WithString("cwd", mcp.Description("create/update: working directory (project) for each run")),
 		mcp.WithString("max_time", mcp.Description("create/update: time limit per run (default 30m, max 24h)")),
 		mcp.WithArray("tools", mcp.Description("create/update: allowlist of omp tool names for the run (omp --tools); empty array clears it")),
@@ -1402,6 +1419,12 @@ type jobSpec struct {
 
 	MaxCost string
 	Options map[string]any
+
+	Caller callerIdentity
+
+	CallerModels *callerModelPolicy
+
+	InheritedModelRules []modelRule
 }
 
 func startJob(spec jobSpec) (*Job, error) {
@@ -1434,6 +1457,9 @@ func startJob(spec jobSpec) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := spawnOptions(spec.Options, nil, firstNonEmpty(spec.Machine, localMachineName())); err != nil {
+		return nil, err
+	}
 	if remote != nil || spec.Source != nil {
 		spec.Steerable = true
 	}
@@ -1461,6 +1487,16 @@ func startJob(spec jobSpec) (*Job, error) {
 		rawModel = defaultModelSelector
 		modelName = ""
 		thinking = spec.Thinking
+	}
+	grant, err := authorizeOmpLaunch(spec, remote, rawModel)
+	if err != nil {
+		return nil, err
+	}
+	spec.Tools = grant.Tools
+	modelRules := append(append([]modelRule(nil), spec.InheritedModelRules...), grant.ModelRules...)
+	if len(modelRules) > 0 {
+
+		spec.Steerable = true
 	}
 
 	sessionID := normalizeSessionID(spec.SessionID)
@@ -1599,8 +1635,12 @@ func startJob(spec jobSpec) (*Job, error) {
 		Fallback:           false,
 		FallbackPolicy:     plan.Policy,
 		AllowedModels:      plan.Allowed,
+		ModelRules:         modelRules,
+		Caller:             grant.Caller.Name,
+		Tools:              spec.Tools,
+		MaxCost:            spec.MaxCost,
 		ThinkingRequested:  thinking,
-		PolicyViolations:   nonEmpty(policyViolation),
+		PolicyViolations:   append(nonEmpty(policyViolation), grant.Reports...),
 		Prompt:             spec.Prompt,
 		Source:             spec.Source,
 		Title:              title,
@@ -1825,6 +1865,15 @@ func handleRun(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolR
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	secondary = append(secondary, extra...)
+	tools, _, err := stringListArg(args, "tools")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	maxCost, _ := maxCostArg(args)
+	callerModels, err := callerModelPolicyArg(args)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
 
 	job, err := startJob(jobSpec{
 		Prompt:             prompt,
@@ -1847,6 +1896,10 @@ func handleRun(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolR
 		Fallback:           getStringArg(args, "fallback", ""),
 		Options:            args,
 		SecondaryParents:   secondary,
+		Tools:              tools,
+		MaxCost:            maxCost,
+		Caller:             callerFrom(ctx),
+		CallerModels:       callerModels,
 	})
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -2047,6 +2100,12 @@ func (j *Job) addExecutionMetadataLocked(out map[string]any) {
 	}
 	if line := j.modelLineLocked(); line != "" {
 		out["model_line"] = line
+	}
+	if j.Caller != "" {
+		out["caller"] = j.Caller
+	}
+	if len(j.Tools) > 0 {
+		out["tools"] = append([]string(nil), j.Tools...)
 	}
 	if j.CaptureError != "" {
 		out["capture_error"] = j.CaptureError
@@ -2279,8 +2338,7 @@ func main() {
 		log.Printf("Agent registry: %d enrollment token(s) from the environment", len(globalAgents.auth.enrollHashes))
 	}
 
-	mcpServer := server.NewMCPServer("Supervisor", "1.0.0")
-	registerTools(mcpServer)
+	mcpServer := newSupervisorMCPServer()
 
 	host := os.Getenv("FASTMCP_HOST")
 	if host == "" {
@@ -2291,7 +2349,7 @@ func main() {
 		port = "8000"
 	}
 
-	streamableServer := server.NewStreamableHTTPServer(mcpServer, server.WithStateLess(true))
+	streamableServer := server.NewStreamableHTTPServer(mcpServer, server.WithStateLess(true), server.WithHTTPContextFunc(callerHTTPContext))
 
 	mcpAuthMode := os.Getenv("SUPERVISOR_MCP_AUTH")
 	mcpHandler, authRequired, err := gateMCPHandler(streamableServer, mcpAuthMode, host, globalAgents.auth)

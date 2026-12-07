@@ -38,6 +38,12 @@ type Schedule struct {
 	Error              string        `json:"error"`
 	CreatedAt          time.Time     `json:"created_at"`
 	FiredAt            time.Time     `json:"fired_at"`
+
+	Caller       string             `json:"caller,omitempty"`
+	CallerModels *callerModelPolicy `json:"caller_model_policy,omitempty"`
+
+	Tools   []string `json:"tools,omitempty"`
+	MaxCost string   `json:"max_cost,omitempty"`
 }
 
 type ScheduleStore struct {
@@ -245,6 +251,10 @@ func (sch *Schedule) spec() jobSpec {
 		Fallback:           sch.Fallback,
 		ParentAgentID:      sch.ParentAgentID,
 		NotifyOnCompletion: sch.NotifyOnCompletion,
+		Caller:             callerIdentity{Name: sch.Caller},
+		CallerModels:       sch.CallerModels,
+		Tools:              append([]string(nil), sch.Tools...),
+		MaxCost:            sch.MaxCost,
 	}
 }
 
@@ -298,6 +308,8 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 	targetModel := target.ModelRequested
 	targetThinking := target.ThinkingRequested
 	targetFallback := target.FallbackPolicy
+	targetTools := append([]string(nil), target.Tools...)
+	targetMaxCost := target.MaxCost
 	target.mu.RUnlock()
 
 	cwd := getStringArg(args, "cwd", targetCWD)
@@ -315,6 +327,10 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 	}
 	if model == "" {
 		model = defaultModelSelector
+	}
+	callerModels, err := callerModelPolicyArg(args)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
 	title := getStringArg(args, "title", "")
 	if title == "" {
@@ -339,6 +355,13 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 		NotifyOnCompletion: notifyOnCompletion,
 		Status:             "pending",
 		CreatedAt:          time.Now(),
+		Caller:             callerFrom(ctx).Name,
+		CallerModels:       callerModels,
+		Tools:              targetTools,
+		MaxCost:            targetMaxCost,
+	}
+	if err := preflightLaunch(sch.spec()); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
 	globalSchedules.add(sch)
 

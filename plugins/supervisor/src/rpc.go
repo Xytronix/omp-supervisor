@@ -1226,7 +1226,7 @@ func assistantTextFromMessage(raw json.RawMessage) string {
 	return lastAssistantText([]rpcMessage{msg})
 }
 
-func steerJob(jobID, mode, text string, source *PromptSource) (map[string]any, error) {
+func steerJob(jobID, mode, text string, source *PromptSource, caller callerIdentity) (map[string]any, error) {
 	job := globalStore.get(jobID)
 	if job == nil {
 		return nil, fmt.Errorf("job %q not found", jobID)
@@ -1248,7 +1248,7 @@ func steerJob(jobID, mode, text string, source *PromptSource) (map[string]any, e
 	}
 	if status != "running" {
 
-		return continueFinishedJob(jobID, mode, text, source)
+		return continueFinishedJob(jobID, mode, text, source, caller)
 	}
 	if child == nil || child.isClosed() {
 		if !steerable {
@@ -1313,7 +1313,7 @@ func handleSteer(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToo
 	if job := globalStore.get(jobID); job != nil && !callerLinkedJob(args, job) {
 		return mcp.NewToolResultError("caller session is not a parent of this job"), nil
 	}
-	resp, err := steerJob(jobID, mode, text, source)
+	resp, err := steerJob(jobID, mode, text, source, callerFrom(ctx))
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}

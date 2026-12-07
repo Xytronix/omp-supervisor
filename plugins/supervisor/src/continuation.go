@@ -9,7 +9,7 @@ var continuationMu sync.Mutex
 
 const continuationChainLimit = 200
 
-func continueFinishedJob(jobID, mode, text string, source *PromptSource) (map[string]any, error) {
+func continueFinishedJob(jobID, mode, text string, source *PromptSource, caller callerIdentity) (map[string]any, error) {
 	continuationMu.Lock()
 	defer continuationMu.Unlock()
 
@@ -32,7 +32,7 @@ func continueFinishedJob(jobID, mode, text string, source *PromptSource) (map[st
 		}
 		if status == "running" {
 
-			return steerJob(tailID, mode, text, source)
+			return steerJob(tailID, mode, text, source, caller)
 		}
 		if next == "" {
 			break
@@ -62,6 +62,11 @@ func continueFinishedJob(jobID, mode, text string, source *PromptSource) (map[st
 		Fallback:           tail.FallbackPolicy,
 		ParentAgentID:      tail.ParentAgentID,
 		NotifyOnCompletion: tail.NotifyOnCompletion,
+
+		Caller:              caller,
+		Tools:               append([]string(nil), tail.Tools...),
+		MaxCost:             tail.MaxCost,
+		InheritedModelRules: append([]modelRule(nil), tail.ModelRules...),
 	}
 	tail.mu.RUnlock()
 

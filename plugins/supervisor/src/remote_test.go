@@ -192,7 +192,7 @@ func TestMachineMetadataIsBoundedAndLocalDefaultMustExist(t *testing.T) {
 	if err := os.WriteFile(config, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	views, err := listMachineViews()
+	views, err := listMachineViews(callerIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}

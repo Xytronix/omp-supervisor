@@ -76,6 +76,60 @@ var backendKindDescriptions = map[string]string{
 	"factory": "Factory Droid cloud agent",
 }
 
+var backendSpawnOptions = map[string][]string{
+	"devin": {"repos", "playbook_id", "child_playbook_id", "knowledge_ids", "secret_ids", "secret_env", "attachment_urls",
+		"session_links", "tags", "max_acu_limit", "platform", "resumable", "memory_enabled", "structured_output_schema"},
+	"factory":          {"session", "computer", "environment", "reasoning_effort", "autonomy", "keep", "approval_policy"},
+	"cursor":           {"repos", "repo", "ref", "branch", "auto_create_pr", "work_on_current_branch", "skip_reviewer_request", "mode", "env_type", "env_name", "secret_env", "mcp_servers", "model_params"},
+	"grok-cloud":       {"repos", "repo", "ref", "branch", "auto_create_pr", "work_on_current_branch", "skip_reviewer_request", "mode", "env_type", "env_name", "secret_env", "mcp_servers", "model_params"},
+	"jules":            {"source", "repo", "repos", "branch", "auto_create_pr", "require_plan_approval"},
+	"copilot":          {"repo", "repos", "base_ref", "head_ref", "create_pull_request", "custom_agent"},
+	"openhands":        {"repo", "repos", "branch"},
+	"ona":              {"project_id", "environment_id", "context_url", "repo", "repos", "mode"},
+	"warp":             {"environment_id", "mode", "skill"},
+	"amp":              {"project", "agent_mode", "orb_size", "orb_provider", "orb_sandbox", "space_id", "labels"},
+	"codegen":          {"repo_id", "agent_type"},
+	"kimi-agents":      {"repo", "repos", "branch", "mount_path", "github_token_env"},
+	"acp":              {},
+	"codex-app-server": {},
+	"grok-agent":       {},
+}
+
+func spawnOptions(args map[string]any, b agentBackend, machine string) (map[string]any, error) {
+	raw, present := args["options"]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	opts, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errors.New("options must be an object of backend spawn options")
+	}
+	if len(opts) == 0 {
+		return nil, nil
+	}
+	if b == nil {
+		return nil, fmt.Errorf("machine %q is an omp host: options apply to agent backend machines only", machine)
+	}
+	allowed, known := backendSpawnOptions[b.Kind()]
+	if !known {
+		return opts, nil
+	}
+	keys := make([]string, 0, len(opts))
+	for key := range opts {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if !containsString(allowed, key) {
+			if len(allowed) == 0 {
+				return nil, fmt.Errorf("machine %q is a %s backend, which takes no spawn options (got %s)", machine, b.Kind(), key)
+			}
+			return nil, fmt.Errorf("machine %q is a %s backend: unknown spawn option %s (options: %s)", machine, b.Kind(), key, strings.Join(allowed, ", "))
+		}
+	}
+	return opts, nil
+}
+
 func backendDescription(kind string) string {
 	if d := backendKindDescriptions[kind]; d != "" {
 		return d
@@ -213,14 +267,48 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 	if spec.SessionID != "" && !capabilitiesOf(b).Resume {
 		return nil, fmt.Errorf("machine %q is a %s backend that cannot resume a vendor session; spawn without session_id", alias, b.Kind())
 	}
-	if len(spec.Tools) > 0 || spec.MaxCost != "" || spec.Continue || spec.Yolo {
-		return nil, fmt.Errorf("machine %q is a %s backend: tools, max_cost, continue and yolo apply to omp jobs only", alias, b.Kind())
+	if spec.MaxCost != "" || spec.Continue || spec.Yolo {
+		return nil, fmt.Errorf("machine %q is a %s backend: max_cost, continue and yolo apply to omp jobs only", alias, b.Kind())
 	}
 	if f := strings.TrimSpace(spec.Fallback); f != "" && f != "none" {
 		return nil, fmt.Errorf("machine %q is a %s backend: model fallback is not available", alias, b.Kind())
 	}
 	if err := validateCompletionNotification(spec.NotifyOnCompletion, spec.ParentAgentID); err != nil {
 		return nil, err
+	}
+	opts, err := spawnOptions(spec.Options, b, alias)
+	if err != nil {
+		return nil, err
+	}
+	thinking := strings.TrimSpace(spec.Thinking)
+	if thinking == "" {
+
+		thinking = cloudString(map[string]any{"options": opts}, "reasoning_effort")
+	}
+	mpol, err := machinePolicyFor(alias)
+	if err != nil {
+		return nil, err
+	}
+	grant, err := authorizeLaunch(launchCheck{
+		Caller: spec.Caller, Machine: alias, Policy: mpol, Backend: b,
+		Selector: spec.RawModel, Thinking: thinking, Fallback: spec.Fallback,
+		Tools: spec.Tools, CallerModels: spec.CallerModels, OptionKeys: sortedKeys(opts),
+	})
+	if err != nil {
+		return nil, err
+	}
+	options := spec.Options
+	if len(grant.Tools) > 0 {
+		restrictor, ok := b.(backendToolRestrictor)
+		if !ok {
+			return nil, fmt.Errorf("machine %q is a %s backend, which cannot restrict the tools a job uses (tools: %s); run on an omp host or lift the restriction", alias, b.Kind(), strings.Join(grant.Tools, ", "))
+		}
+		if spec.SessionID != "" {
+			return nil, fmt.Errorf("machine %q: a tools restriction applies when a %s session is created, not to a resumed one (tools: %s)", alias, b.Kind(), strings.Join(grant.Tools, ", "))
+		}
+		if options, err = restrictor.restrictTools(grant.Tools, spec.Options); err != nil {
+			return nil, err
+		}
 	}
 	maxTime := spec.MaxTime
 	if maxTime == "" {
@@ -241,7 +329,7 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 	if title == "" {
 		title = jobTitleFromPrompt(spec.Prompt)
 	}
-	bspec := backendSpawnSpec{JobID: jobID, Prompt: spec.Prompt, Model: strings.TrimSpace(spec.RawModel), Title: title, CWD: spec.CWD, Thinking: strings.TrimSpace(spec.Thinking), Options: spec.Options}
+	bspec := backendSpawnSpec{JobID: jobID, Prompt: spec.Prompt, Model: strings.TrimSpace(spec.RawModel), Title: title, CWD: spec.CWD, Thinking: strings.TrimSpace(spec.Thinking), Options: options}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var state json.RawMessage
@@ -282,6 +370,9 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 		Deadline:           now.Add(limit),
 		Backend:            b.Kind(),
 		BackendState:       state,
+		Caller:             grant.Caller.Name,
+		Tools:              grant.Tools,
+		PolicyViolations:   grant.Reports,
 	}
 	job.applyBackendSnapshotLocked(snap)
 	store.add(job)
@@ -712,6 +803,9 @@ func handleBackendInventory(ctx context.Context, machine, what string, args map[
 	}
 	if b == nil {
 		return mcp.NewToolResultError(fmt.Sprintf("machine %q is not an agent backend; inventory applies to backend machines", machine)), nil
+	}
+	if err := checkMachineVisible(ctx, alias); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
 	if what == "" {
 		return jsonToolResult(map[string]any{"machine": alias, "kind": b.Kind(), "models": b.Models(), "inventories": b.Inventories(), "capabilities": capabilitiesOf(b)})

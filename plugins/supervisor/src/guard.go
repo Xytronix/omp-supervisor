@@ -108,17 +108,26 @@ func writeConfigOverlay(path string, overlay map[string]any) error {
 }
 
 func (j *Job) guardModelLocked() string {
-	if len(j.AllowedModels) == 0 || j.guardTripped || j.Status != "running" {
+	if (len(j.AllowedModels) == 0 && len(j.ModelRules) == 0) || j.guardTripped || j.Status != "running" {
 		return ""
 	}
 	for _, model := range append([]string{j.ModelResolved}, j.ModelsUsed...) {
 		base := modelBase(model)
-		if base == "" || allowsModel(j.AllowedModels, base) {
+		if base == "" {
 			continue
 		}
-		j.guardTripped = true
-		return fmt.Sprintf("Model guard stopped the job: it switched to %s, but only %s may run (fallback: %s)",
-			base, strings.Join(j.AllowedModels, ", "), j.FallbackPolicy)
+		if len(j.AllowedModels) > 0 && !allowsModel(j.AllowedModels, base) {
+			j.guardTripped = true
+			return fmt.Sprintf("Model guard stopped the job: it switched to %s, but only %s may run (fallback: %s)",
+				base, strings.Join(j.AllowedModels, ", "), j.FallbackPolicy)
+		}
+		for _, rule := range j.ModelRules {
+			if !rule.admits(base) {
+				j.guardTripped = true
+				return fmt.Sprintf("Model guard stopped the job: %s answered, but %s allows only %s",
+					base, rule.Source, strings.Join(rule.Patterns, ", "))
+			}
+		}
 	}
 	return ""
 }

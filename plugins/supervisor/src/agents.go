@@ -529,7 +529,7 @@ func handleAgentPrompt(ctx context.Context, request mcp.CallToolRequest, allowGr
 		if !callerLinkedJob(args, job) {
 			return mcp.NewToolResultError("caller session is not a parent of this job"), nil
 		}
-		resp, err := steerJob(job.ID, mode, text, source)
+		resp, err := steerJob(job.ID, mode, text, source, callerFrom(ctx))
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

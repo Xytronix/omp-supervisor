@@ -162,6 +162,51 @@ Kind `codex-app-server` drives `codex app-server` over its JSON-RPC v2 protocol 
 
 Spawn `thinking` (or a `model:level` suffix) sets the effort: `turn/start` effort for codex, the `thought_level` option for ACP agents that offer one (otherwise status shows `effort_note`). It overrides the machine `effort`.
 
+## Access policy
+
+Without a policy every caller may do everything. Two files on the hub host add rules; both are re-read on every call, and one that exists but does not parse refuses every tool until it is fixed.
+
+**Callers.** `policy.json` (`SUPERVISOR_POLICY_FILE`, default `~/.omp/supervisor/policy.json`) names callers. A caller proves its name with a secret caller token; the file stores only its SHA-256 (`printf %s "$TOKEN" | sha256sum`). Clients send the token as `X-Supervisor-Caller-Token` (set `SUPERVISOR_CALLER_TOKEN`, or `caller_token` in `~/.omp/agent/supervisor-connection.json`; the plugin's `.mcp.json` forwards it too), or as the `Authorization` bearer, so listing the hash of a registry enrollment token makes the clients that use it that caller. Without a recognized token a call is `anonymous`. With MCP auth required, a configured caller token also passes the bearer gate. Behind an MCP gateway, forward the header from the caller (it is the token that identifies, not the hop). Identity is possession of a token: keep caller tokens as private as the enrollment token.
+
+```json
+{
+  "callers": {
+    "ops": {"token_sha256": ["<sha256 of the ops token>"]},
+    "ci": {
+      "token_sha256": ["<sha256>"],
+      "machines": ["build-box", "cursor"],
+      "models": {"cursor": ["composer-2"], "*": ["@task", "anthropic/*"]},
+      "ops": ["spawn", "status", "result", "events", "jobs", "machines", "models"],
+      "tools": ["read", "grep", "glob", "find", "lsp"],
+      "options": ["repo", "repos", "branch"]
+    }
+  },
+  "anonymous": {"ops": ["machines", "status", "result"]}
+}
+```
+
+A `machines.json` entry (an omp host, an agent backend, or the hub's own id with only `policy`) adds the machine's rules:
+
+```json
+{"cursor": {"kind": "cursor", "policy": {"callers": ["ops", "ci"], "models": ["composer-2"], "options": ["repo", "branch"]}}}
+```
+
+| Rule | Where | Effect |
+| --- | --- | --- |
+| launch on a machine | `policy.callers` (names, `*` any named caller, `anonymous`) and the caller's `machines` (ids or `*` globs) | both must allow it. `machines` lists only the machines the caller may launch on; inventory and `models` elsewhere are refused |
+| models | machine `policy.models`, caller `models[<machine>]` (else `models["*"]`) | every list that applies must match: `@role` entries allow the role as the destination configures it; `provider/model` globs match the concrete model behind any route prefix. A role the destination does not resolve runs under the model guard, which stops the job when a model outside the globs answers. Explicit `fallback` entries must match too |
+| Supervisor tools | the caller's `ops` (tool names, `spawn` for `run`, `cron:<action>`) | `tools/list` hides the rest and calls to them are refused |
+| job tools | machine `policy.tools`, caller `tools` | a cap: a requested `tools` list must stay inside every cap, and a job without one gets their intersection as `omp --tools` |
+| backend options | machine `policy.options`, caller `options` | allowlists of spawn option keys (leave out `secret_env` so no caller ships hub host variables to a vendor) |
+
+Omitted fields do not restrict; an empty list allows nothing. Schedules, crons and continuations record the caller and are checked again when they launch.
+
+**The caller's own model policy.** The client sends `caller_model_policy` with every launch: the session's `modelPolicy` (mode, models with efforts, routes, chain-only models) and its `enabledModels` scope. The hub refuses a launch the session could not run itself (report mode records it in `policy_violations`); it narrows the hub's rules and never widens them. Agent backends take part through their model ids: map a vendor id, or `default` for the vendor's own pick, with `policy.model_ids` (`{"default": "openai-codex/gpt-5.6"}`); an unmapped id is matched as written, and a launch whose model cannot be named is refused while a model rule applies.
+
+**Tools and options.** `run` and `remote` spawn take `tools` and `max_cost` for omp hosts. Agent backends have no per-job tool control in this build and refuse a tool restriction instead of ignoring it. Spawn `options` are checked per backend kind: unknown keys are refused, and an omp host takes none.
+
+**No vendor CLI.** Every cloud backend here talks HTTPS from the hub host with keys in its environment; nothing is installed on the caller's machine. Only the self-hosted kinds (`acp`, `grok-agent`, `codex-app-server`) start a vendor binary, on the hub or over SSH on the host their entry names.
+
 ## Windows
 
 The hub, clients and spawn targets all run on Windows. The bootstrap uses `supervisor-windows-amd64.exe` or `supervisor-windows-arm64.exe` and starts it without a console window. For a Windows spawn target, enable the OpenSSH server and install Node.js and omp on it.

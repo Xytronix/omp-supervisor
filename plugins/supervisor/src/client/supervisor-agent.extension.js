@@ -111,6 +111,68 @@ function userEnv(name) {
     return value && value !== EXPORTED_ENV[name] ? value : "";
 }
 let ompSupervisorMcpUrl = () => "";
+let ompCallerModelPolicy = _ctx => undefined;
+
+function readLayerSetting(raw, key) {
+    if (!raw || typeof raw !== "object") return undefined;
+    if (Object.hasOwn(raw, key)) return raw[key];
+    let cur = raw;
+    for (const part of key.split(".")) {
+        if (!cur || typeof cur !== "object" || !Object.hasOwn(cur, part)) return undefined;
+        cur = cur[part];
+    }
+    return cur;
+}
+
+function readCallerModelPolicy(pi, ctx) {
+    const layer = name => {
+        try {
+            return pi?.pi?.settings?.[name]?.();
+        } catch {
+            return undefined;
+        }
+    };
+    const global = layer("getGlobalSettings");
+    const out = {};
+    const models = readLayerSetting(global, "modelPolicy.models");
+    if (models && typeof models === "object" && !Array.isArray(models) && Object.keys(models).length > 0) {
+        const mode = readLayerSetting(global, "modelPolicy.mode");
+        out.mode = typeof mode === "string" && mode.trim() ? mode.trim() : "enforce";
+        out.models = Object.fromEntries(Object.entries(models).map(([id, efforts]) => [id, Array.isArray(efforts) ? efforts.filter(e => typeof e === "string") : []]));
+        const routes = readLayerSetting(global, "modelPolicy.routes");
+        if (routes && typeof routes === "object") {
+            const list = Object.values(routes).filter(v => typeof v === "string" && v.trim()).map(v => v.trim());
+            if (list.length) out.routes = list;
+        }
+        const chainOnly = readLayerSetting(global, "modelPolicy.chainOnly");
+        if (Array.isArray(chainOnly) && chainOnly.length) out.chain_only = chainOnly.filter(v => typeof v === "string");
+    }
+    let enabled;
+    for (const name of ["getProjectSettings", "getGlobalSettings"]) {
+        const value = readLayerSetting(layer(name), "enabledModels");
+        const list = Array.isArray(value) ? value : Array.isArray(value?.models) ? value.models : undefined;
+        if (list?.length) {
+            enabled = list;
+            break;
+        }
+    }
+    if (enabled) {
+        const scope = [];
+        for (const entry of enabled) {
+            if (typeof entry !== "string" || !entry.trim()) continue;
+            const pattern = entry.trim();
+            let model;
+            if (!/[*?[]/.test(pattern)) {
+                try {
+                    model = ctx?.models?.resolve?.(pattern);
+                } catch { }
+            }
+            scope.push(model?.provider && model?.id ? `${model.provider}/${model.id}` : pattern);
+        }
+        if (scope.length) out.scope = scope;
+    }
+    return out.models || out.scope ? out : undefined;
+}
 function readOmpSupervisorMcpUrl(pi) {
     for (const layer of ["getProjectSettings", "getGlobalSettings"]) {
         try {
@@ -223,7 +285,8 @@ function resolveEndpoint() {
     ].find(([, value]) => value);
     const mcpUrl = trimSlash(mcpValue);
     const mcpToken = sameOrigin(mcpUrl, url) ? token : "";
-    return { url, urlSource, token, tokenSource, mode, local, connection, invalid, mcpUrl, mcpSource, mcpToken };
+    const callerToken = userEnv("SUPERVISOR_CALLER_TOKEN") || (typeof connection.caller_token === "string" ? connection.caller_token.trim() : "");
+    return { url, urlSource, token, tokenSource, mode, local, connection, invalid, mcpUrl, mcpSource, mcpToken, callerToken };
 }
 
 function sameOrigin(a, b) {
@@ -417,6 +480,7 @@ async function callSupervisorTool(endpoint, name, args, { signal, timeoutMs = 30
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
     if (endpoint.mcpToken) headers.Authorization = `Bearer ${endpoint.mcpToken}`;
+    if (endpoint.callerToken) headers["X-Supervisor-Caller-Token"] = endpoint.callerToken;
     let res, payload;
     try {
         res = await fetch(endpoint.mcpUrl, {
@@ -1192,7 +1256,9 @@ function createRemoteTool(pi, tracker, identity) {
         maxTime: str("spawn/schedule: deadline such as 30m or 2h, default 6h; extend: new total limit from job start"),
         add: str("extend: time added to the current deadline, such as 2h"),
         sessionId: str("spawn: destination session to resume (on an agent backend machine: the vendor session to message); session: saved conversation to read"),
-        options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "spawn on an agent backend machine (machines shows its kind): devin options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env, max_acu_limit, platform; factory options environment, computer, session, keep, approval_policy (read-only, escalate, deny, approve), autonomy, reasoning_effort; acp, grok-agent and codex-app-server (self-hosted agent servers, configured in machines.json) take only cwd here, and model plus thinking (effort) through the usual params; cloud kinds such as cursor, grok-cloud, jules, copilot, openhands, ona, warp, amp, codegen and kimi-agents take repo or repos, branch or ref and the vendor keys that machines lists for them" })),
+        options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "spawn on an agent backend machine (machines shows its kind): devin options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env, max_acu_limit, platform; factory options environment, computer, session, keep, approval_policy (read-only, escalate, deny, approve), autonomy, reasoning_effort; acp, grok-agent and codex-app-server (self-hosted agent servers, configured in machines.json) take only cwd here, and model plus thinking (effort) through the usual params; cloud kinds such as cursor, grok-cloud, jules, copilot, openhands, ona, warp, amp, codegen and kimi-agents take repo or repos, branch or ref and the vendor keys that machines lists for them. Unknown keys are refused; the Supervisor's access policy may narrow the allowed keys" })),
+        tools: Type.Optional(Type.Array(Type.String(), { description: "spawn: omp tool names the job may use (omp --tools); the access policy may cap it further" })),
+        maxCost: str("spawn: USD budget for the job (omp --max-cost); omp hosts only"),
         inventory: str("machines with machine set to an agent backend: list one inventory (devin: sessions, playbooks, knowledge, secrets, snapshots, platform; factory: sessions, computers, environments; acp, grok-agent, codex-app-server: sessions, models, live); without it, the backend's modes and inventory kinds"),
         wave: str("spawn: wave name; jobs spawned back to back with the same wave deliver their results together as one follow-up once the last settles"),
         parents: Type.Optional(Type.Array(Type.String(), { description: "spawn/link: root session ids to link into this job so they also receive its result and may steer/cancel; link adds them to an existing job (owner ack identity proves the caller)" })),
@@ -1257,6 +1323,7 @@ function createRemoteTool(pi, tracker, identity) {
                     ["prompt", task], ["steerable", true], ["max_time", params.maxTime ?? REMOTE_JOB_DEFAULT_MAX_TIME], ["title", name],
                     ["machine", params.machine], ["cwd", params.cwd], ["model", params.model], ["thinking", params.thinking], ["fallback", params.fallback], ["session_id", params.sessionId],
                     ["parent_session_id", parentSessionId], ["root_session_id", parentSessionId], ["parent_agent_id", ctx.agent?.id || "Main"], ["parent_tool_call_id", toolCallId],
+                    ["tools", params.tools], ["max_cost", params.maxCost], ["caller_model_policy", ompCallerModelPolicy(ctx)],
                     ["secondary_parents", params.parents ?? params.secondaryParents], ["options", params.options],
                 ]);
                 const res = await callSupervisorTool(resolveEndpoint(), "run", args, { signal, timeoutMs: 60000 });
@@ -1325,7 +1392,7 @@ function createRemoteTool(pi, tracker, identity) {
             if (op === "schedule") {
                 const queued = params.message?.trim();
                 if (!queued) return fail("schedule requires the queued prompt in message.", { op, jobId });
-                return call("schedule", pick([["job_id", jobId], ["prompt", queued], ["steerable", true], ["max_time", params.maxTime ?? REMOTE_JOB_DEFAULT_MAX_TIME], ["model", params.model], ["thinking", params.thinking], ["fallback", params.fallback], ["cwd", params.cwd], ...callerProof]), params, signal, jobId);
+                return call("schedule", pick([["job_id", jobId], ["prompt", queued], ["steerable", true], ["max_time", params.maxTime ?? REMOTE_JOB_DEFAULT_MAX_TIME], ["model", params.model], ["thinking", params.thinking], ["fallback", params.fallback], ["cwd", params.cwd], ["caller_model_policy", ompCallerModelPolicy(ctx)], ...callerProof]), params, signal, jobId);
             }
             if (op === "events") return call("events", pick([["job_id", jobId], ["after", params.after], ["limit", params.limit], ...callerProof]), params, signal, jobId);
             return call(op, pick([["job_id", jobId], ...callerProof]), params, signal, jobId);
@@ -1358,7 +1425,7 @@ function resolveCronTargets(deliver, sessionId) {
     });
 }
 
-function cronArgs(params, sessionId) {
+function cronArgs(params, sessionId, ctx) {
     const args = {};
     const set = (key, value) => { if (value !== undefined && value !== "") args[key] = value; };
     set("action", params.action);
@@ -1369,6 +1436,7 @@ function cronArgs(params, sessionId) {
     if (params.tools !== undefined) args.tools = params.tools;
     const deliver = resolveCronTargets(params.deliver, sessionId);
     if (deliver !== undefined) args.deliver = deliver;
+    if (["create", "update", "run"].includes(params.action)) set("caller_model_policy", ompCallerModelPolicy(ctx));
     return args;
 }
 
@@ -1450,7 +1518,7 @@ function createCronTool(pi) {
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
             let args;
             try {
-                args = cronArgs(params, ctx?.sessionManager?.getSessionId?.() || "");
+                args = cronArgs(params, ctx?.sessionManager?.getSessionId?.() || "", ctx);
             } catch (error) {
                 return { content: [{ type: "text", text: errorMessage(error) }], details: { action: params.action }, isError: true };
             }
@@ -1465,7 +1533,7 @@ function createCronTool(pi) {
 
 async function cronCommand(rest, ctx) {
     const params = parseCronCommand(rest);
-    const res = await callSupervisorTool(resolveEndpoint(), "cron", cronArgs(params, ctx?.sessionManager?.getSessionId?.() || ""), { timeoutMs: 30000 });
+    const res = await callSupervisorTool(resolveEndpoint(), "cron", cronArgs(params, ctx?.sessionManager?.getSessionId?.() || "", ctx), { timeoutMs: 30000 });
     if (!res.ok) return `/supervisor cron ${params.action} failed: ${res.error}`;
     const payload = parseRecord(res.text);
     return params.action === "list" && payload ? formatCronList(payload) : res.text;
@@ -1822,6 +1890,7 @@ export default function supervisorAgent(pi) {
         return;
     }
     ompSupervisorMcpUrl = () => readOmpSupervisorMcpUrl(pi);
+    ompCallerModelPolicy = ctx => readCallerModelPolicy(pi, ctx);
     if (RUNS_AS_PLUGIN) exportClientEnv();
     const tracker = createJobTracker(pi);
     pi.registerTool(createCronTool(pi));

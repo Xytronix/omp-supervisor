@@ -105,6 +105,9 @@ type Cron struct {
 	RunCount     int              `json:"run_count"`
 	FailureCount int              `json:"failure_streak"`
 	History      []CronRun        `json:"history,omitempty"`
+
+	Caller       string             `json:"caller,omitempty"`
+	CallerModels *callerModelPolicy `json:"caller_model_policy,omitempty"`
 }
 
 type CronStore struct {
@@ -364,9 +367,11 @@ func (c *Cron) spec(run CronRun) jobSpec {
 		Title:    "cron " + c.Name,
 		Yolo:     c.Yolo,
 
-		Steerable: true,
-		Tools:     c.Tools,
-		MaxCost:   c.MaxCost,
+		Steerable:    true,
+		Tools:        c.Tools,
+		MaxCost:      c.MaxCost,
+		Caller:       callerIdentity{Name: c.Caller},
+		CallerModels: c.CallerModels,
 	}
 }
 
@@ -823,6 +828,11 @@ func handleCron(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTool
 	}
 	args := request.GetArguments()
 	action := strings.ToLower(getStringArg(args, "action", "list"))
+	callerModels, err := callerModelPolicyArg(args)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	caller := callerFrom(ctx)
 	ref := getStringArg(args, "cron_id", getStringArg(args, "id", ""))
 	s.mu.Lock()
 	now := s.now()
@@ -830,6 +840,11 @@ func handleCron(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTool
 	case "create":
 		c := &Cron{ID: generateCronID(), Enabled: true, CreatedAt: now, UpdatedAt: now}
 		if err := applyCronArgs(c, args, now, true); err != nil {
+			s.mu.Unlock()
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		c.Caller, c.CallerModels = caller.Name, callerModels
+		if err := preflightLaunch(c.spec(CronRun{})); err != nil {
 			s.mu.Unlock()
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -887,6 +902,11 @@ func handleCron(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTool
 			s.mu.Unlock()
 			return mcp.NewToolResultError(err.Error()), nil
 		}
+		updated.Caller, updated.CallerModels = caller.Name, callerModels
+		if err := preflightLaunch(updated.spec(CronRun{})); err != nil {
+			s.mu.Unlock()
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if other := s.findLocked(updated.Name); other != nil && other.ID != c.ID {
 			s.mu.Unlock()
 			return mcp.NewToolResultError(fmt.Sprintf("a cron named %q already exists (%s)", updated.Name, other.ID)), nil
@@ -902,6 +922,12 @@ func handleCron(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTool
 			c.NextRunAt = c.Schedule.nextAfter(now, c.CreatedAt)
 		}
 	case "run":
+		spec := c.spec(CronRun{})
+		spec.Caller, spec.CallerModels = caller, callerModels
+		if err := preflightLaunch(spec); err != nil {
+			s.mu.Unlock()
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		c.RunRequested = true
 		c.Done = false
 	case "delete":
