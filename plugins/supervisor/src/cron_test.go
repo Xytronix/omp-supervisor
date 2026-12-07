@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -389,5 +390,85 @@ func TestLaunchLimitArgsReachOmp(t *testing.T) {
 	got := strings.Join(launchLimitArgs([]string{"read", "web_search"}, "0.25"), " ")
 	if got != "--tools=read,web_search --max-cost=0.25" {
 		t.Fatalf("launch limit args = %q", got)
+	}
+}
+
+func fakeMCPServer(t *testing.T, tools []string, calls *[]map[string]any) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		id, hasID := msg["id"]
+		if !hasID {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		var result any
+		switch msg["method"] {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			result = map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{"tools": map[string]any{}}}
+		case "tools/list":
+			if r.Header.Get("Mcp-Session-Id") != "sess-1" {
+				http.Error(w, "missing session", http.StatusBadRequest)
+				return
+			}
+			list := []any{}
+			for _, name := range tools {
+				list = append(list, map[string]any{"name": name})
+			}
+			result = map[string]any{"tools": list}
+		case "tools/call":
+			mu.Lock()
+			*calls = append(*calls, msg["params"].(map[string]any))
+			mu.Unlock()
+			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": `{"sent": true}`}}}
+		}
+		data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: message\ndata: %s\n\n", data)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestEmailDeliveryUsesSendEmailOrCodeMode(t *testing.T) {
+	msg := cronMessage{CronID: "crn_1", CronName: "digest", Status: "done", JobID: "sub_1", Report: "Top story"}
+
+	var direct []map[string]any
+	srv := fakeMCPServer(t, []string{"list_mailboxes", "send_email"}, &direct)
+	target := DeliveryTarget{Type: "email", To: "a@example.com, b@example.com", URL: srv.URL}
+	if err := (emailDeliverer{}).validate(&target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deliverCronMessage(context.Background(), target, msg); err != nil {
+		t.Fatalf("direct send_email: %v", err)
+	}
+	args := direct[0]["arguments"].(map[string]any)
+	if direct[0]["name"] != "send_email" || fmt.Sprint(args["to"]) != "[a@example.com b@example.com]" || args["subject"] != "Cron digest: report" || !strings.Contains(args["body"].(string), "Top story") {
+		t.Fatalf("unexpected send_email call: %v", direct[0])
+	}
+
+	var gateway []map[string]any
+	srv = fakeMCPServer(t, []string{"listToolFiles", "executeToolCode"}, &gateway)
+	t.Setenv("SUPERVISOR_EMAIL_MCP_URL", srv.URL)
+	t.Setenv("SUPERVISOR_EMAIL_MCP_HEADERS", `{"Authorization": "Bearer x"}`)
+	target = DeliveryTarget{Type: "email", To: "a@example.com"}
+	if err := (emailDeliverer{}).validate(&target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deliverCronMessage(context.Background(), target, msg); err != nil {
+		t.Fatalf("code-mode send_email: %v", err)
+	}
+	code := gateway[0]["arguments"].(map[string]any)["code"].(string)
+	if gateway[0]["name"] != "executeToolCode" || !strings.Contains(code, "email.send_email(**args)") || !strings.Contains(code, `a@example.com`) {
+		t.Fatalf("unexpected code-mode call: %v", gateway[0])
+	}
+
+	var none []map[string]any
+	srv = fakeMCPServer(t, []string{"read_inbox"}, &none)
+	if _, err := deliverCronMessage(context.Background(), DeliveryTarget{Type: "email", To: "a@example.com", URL: srv.URL}, msg); err == nil {
+		t.Fatalf("a server without send_email or executeToolCode must fail the delivery")
 	}
 }
