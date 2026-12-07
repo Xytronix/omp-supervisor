@@ -79,6 +79,43 @@ Status maps Devin's state: `new`/`claimed`/`resuming` and `running` (working, wa
 
 `remote` op `machines` with `machine` set to a backend lists its modes and inventories; add `inventory` for one of `sessions`, `session` (with `sessionId` through op `session`), `playbooks`, `knowledge`, `secrets` (metadata only), `snapshots`, `blueprints` or `platform`.
 
+### Factory
+
+Factory (`https://api.factory.ai`) runs a job as a headless Droid turn through the documented Execute API and follows it by polling the Sessions API; Factory has no public event stream. Configure it on the Supervisor host:
+
+- `FACTORY_API_KEY`: a Factory API key from the Factory app (Settings, API keys). This is the documented credential.
+- `FACTORY_API_KEY_FILE`: alternative; a file holding one token, re-read on every request so an external refresher can rotate it.
+- `FACTORY_ORG_ID` (sub-organization for login tokens; API keys ignore it), `FACTORY_API_URL`, `FACTORY_POLL_INTERVAL` (default `5s`), `FACTORY_APPROVAL_POLICY`: optional.
+
+With a credential set, `factory` appears in `machines` without configuration. Machine entries set defaults:
+
+```json
+{"factory": {"kind": "factory", "description": "Factory Droid", "options": {"environment": "droid-environment", "approval_policy": "read-only"}}}
+```
+
+Spawn `options` (spawn wins over the machine entry) choose the target, most specific first: `session` (a follow-up turn in an existing session; same as spawning with `sessionId`), `computer` (a new session on an existing Droid Computer, by id or name), or `environment` (a fresh computer from that Environment; without any of the three, the organization's default Environment). `model` is a Factory model id, optionally `model:effort`; `reasoning_effort` sets the effort explicitly; both apply only to a new session. `autonomy` (`off`, `low`, `medium`, `high`) is set on the session after it starts.
+
+A fresh computer is deleted when its turn finishes or the job is canceled, unless spawn sets `keep: true`. Existing computers and sessions are never deleted. Cancel interrupts the running turn.
+
+Droid asks for approval before tool uses it rates above its autonomy level. `approval_policy` decides how the Supervisor answers through the elicitation API:
+
+- `read-only` (default): approve exec, MCP and script calls Droid rates `low` impact (its read-only tier) and sandbox reads once; deny edits, file creation, patches, missions, writes and higher-impact commands. AskUser questions are cancelled.
+- `escalate`: approve read-only calls; leave the rest pending. `status` shows them under `pending_approvals` and the job's `status_detail` is `waiting_approval`; `steer` with `approve` or `deny` (optionally followed by a request id) answers them. Any other steer text is a follow-up turn.
+- `deny`: deny everything. `approve`: approve every prompt once (never the persistent "always" options).
+
+The elicitation API is enabled per Factory organization; where it is not, the job reports that once and prompts must be answered in the Factory app. `status` and `result` carry `factory_session_id`, `factory_computer_id`, `session_url`, whether a fresh computer was kept or deleted, and the session's `factoryCredits` as usage when Factory reports it. `remote` op `machines` with `machine` set to a Factory machine lists inventories `sessions`, `computers` and `environments`.
+
+### Factory computers as ssh targets
+
+A persistent Droid Computer can also be an ordinary spawn target that runs omp itself. Its sshd is reachable only through the Factory relay; the Supervisor binary carries a native relay client (`factory-tunnel`), so no `droid` CLI is needed at run time. The same `FACTORY_API_KEY` (or `_FILE`) must be set for the Supervisor service and for the session that runs `target add`.
+
+1. Create the computer (Computers API; it pauses by itself when idle and resumes when ssh or a session reaches it): `supervisor-<os>-<arch> factory-computer create omp-factory [--environment <id|name>]`. The same command offers `list`, `get`, `resume`, `reboot` and `delete`.
+2. Authorize a key once. The computer's daemon installs ssh keys only over its encrypted relay channel, which the Factory CLI speaks: `droid computer ssh omp-factory -- true` installs the CLI's key at `~/.factory/.ssh/id_ed25519`; use that key, or append your own public key to `~/.ssh/authorized_keys` on the computer in that session.
+3. Register it: `/supervisor target add omp-factory factory-user@omp-factory --factory-computer omp-factory --ssh-option IdentityFile=~/.factory/.ssh/id_ed25519 --ssh-option HostKeyAlias=factory-omp-factory`. The machine entry stores `factoryComputer`, and every ssh call uses `ProxyCommand=<supervisor binary> factory-tunnel omp-factory`.
+4. Install Node.js (present on the default Factory image) and omp on the computer, then spawn with `machine: omp-factory` as on any host.
+
+Other relay or jump setups use `--proxy-command <command...>` (last on the line) instead of `--factory-computer`; `--ssh-option` accepts `User`, `Port`, `IdentityFile`, `IdentitiesOnly`, `HostKeyAlias`, `UserKnownHostsFile`, `StrictHostKeyChecking`, `HostName` and `ConnectTimeout`. A Factory computer bills compute while it runs; it pauses after idling.
+
 ## Windows
 
 The hub, clients and spawn targets all run on Windows. The bootstrap uses `supervisor-windows-amd64.exe` or `supervisor-windows-arm64.exe` and starts it without a console window. For a Windows spawn target, enable the OpenSSH server and install Node.js and omp on it.

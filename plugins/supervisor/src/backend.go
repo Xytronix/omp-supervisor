@@ -66,7 +66,8 @@ type agentBackend interface {
 type backendFactory func(alias string, options map[string]any) (agentBackend, error)
 
 var backendFactories = map[string]backendFactory{
-	"devin": newDevinAgentBackend,
+	"devin":   newDevinAgentBackend,
+	"factory": newFactoryAgentBackend,
 }
 
 var (
