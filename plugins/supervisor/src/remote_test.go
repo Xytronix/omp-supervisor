@@ -28,7 +28,34 @@ func TestRemoteHostCannotBecomeAnSSHOption(t *testing.T) {
 	}
 }
 
+var implicitBackendEnvPrefixes = []string{
+	"AMP_", "CODEGEN_", "COPILOT_AGENT_", "CURSOR_", "DEVIN_", "FACTORY_", "GROK_CLOUD_",
+	"JULES_", "KIMI_", "ONA_", "OPENHANDS_", "WARP_", "OMP_AUTH_BROKER_", "SUPERVISOR_AUTH_BROKER_",
+}
+
+func clearImplicitBackendEnv(t *testing.T) {
+	t.Helper()
+	resetBackendCache := func() {
+		backendCacheMu.Lock()
+		backendCache = map[string]agentBackend{}
+		backendCacheMu.Unlock()
+	}
+	resetBackendCache()
+	t.Cleanup(resetBackendCache)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		for _, prefix := range implicitBackendEnvPrefixes {
+			if strings.HasPrefix(name, prefix) {
+				t.Setenv(name, "")
+				os.Unsetenv(name)
+				break
+			}
+		}
+	}
+}
+
 func TestMachinesListsLaunchAliasesWithoutSessionsOrPrivateConfig(t *testing.T) {
+	clearImplicitBackendEnv(t)
 	base := t.TempDir()
 	t.Setenv("HOME", base)
 	t.Setenv("SUPERVISOR_MACHINE", "local-exec")
@@ -117,6 +144,7 @@ func TestMachinesListsLaunchAliasesWithoutSessionsOrPrivateConfig(t *testing.T) 
 }
 
 func TestMachinesDoesNotHideConfiguredInventoryErrors(t *testing.T) {
+	clearImplicitBackendEnv(t)
 	base := t.TempDir()
 	t.Setenv("HOME", base)
 	t.Setenv("SUPERVISOR_MACHINE", "local-exec")
