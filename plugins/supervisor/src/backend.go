@@ -147,17 +147,39 @@ func implicitBackendViews(targets map[string]remoteMachine) []machineView {
 	var out []machineView
 	for _, kind := range kinds {
 		if b, err := cachedBackend(kind, kind, nil, false); err == nil && b != nil {
-			out = append(out, machineView{ID: kind, Description: kind + " cloud agent", Capabilities: backendCapabilities(kind)})
+			out = append(out, machineView{ID: kind, Description: kind + " cloud agent", Capabilities: backendCapabilities(kind, b)})
 		}
 	}
 	return out
 }
 
-func backendCapabilities(kind string) machineCapabilities {
+type backendLimits interface {
+	SteerSupported() bool
+	ResumeSupported() bool
+}
+
+func backendSupports(b agentBackend) (steer, resume bool) {
+	if l, ok := b.(backendLimits); ok {
+		return l.SteerSupported(), l.ResumeSupported()
+	}
+	return true, true
+}
+
+func backendCapabilities(kind string, b agentBackend) machineCapabilities {
+	steer, resume := true, true
+	if b != nil {
+		steer, resume = backendSupports(b)
+	}
 	var c machineCapabilities
 	c.Launch.Transport = kind
-	c.Launch.Modes = [3]string{"new", "resume", "steer"}
-	c.Launch.SteerableJobs = true
+	c.Launch.Modes[0] = "new"
+	if resume {
+		c.Launch.Modes[1] = "resume"
+	}
+	if steer {
+		c.Launch.Modes[2] = "steer"
+	}
+	c.Launch.SteerableJobs = steer
 	c.Sessions.Discovery = "backend"
 	return c
 }
@@ -197,6 +219,10 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 	defer cancel()
 	var state json.RawMessage
 	var snap backendSnapshot
+	if _, resume := backendSupports(b); spec.SessionID != "" && !resume {
+		_ = os.Remove(logPath)
+		return nil, fmt.Errorf("machine %q (%s) cannot attach to an existing session; spawn without sessionId", alias, b.Kind())
+	}
 	if spec.SessionID != "" {
 		state, snap, err = b.Resume(ctx, spec.SessionID, bspec)
 	} else {
@@ -520,6 +546,9 @@ func steerBackendJob(j *Job, mode, text string) (map[string]any, error) {
 	j.mu.RUnlock()
 	if status == "canceled" {
 		return nil, fmt.Errorf("job %s was canceled; spawn a new job", j.ID)
+	}
+	if steer, _ := backendSupports(b); !steer {
+		return nil, fmt.Errorf("job %s runs on %s, which takes no follow-up messages; spawn a new job", j.ID, j.Backend)
 	}
 	j.backendMu.Lock()
 	j.mu.RLock()

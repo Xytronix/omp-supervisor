@@ -112,12 +112,8 @@ func setupFakeBackend(t *testing.T) (*fakeBackend, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	globalStore = store
-	t.Cleanup(func() { globalStore = oldStore })
-	if oldSchedules != nil {
-		globalSchedules = nil
-		t.Cleanup(func() { globalSchedules = oldSchedules })
-	}
+	globalStore, globalSchedules = store, nil
+	t.Cleanup(func() { globalStore, globalSchedules = oldStore, oldSchedules })
 	return fake, base
 }
 
@@ -218,10 +214,41 @@ func TestBackendJobLifecycle(t *testing.T) {
 	}
 }
 
+type fireAndForgetBackend struct{ *fakeBackend }
+
+func (fireAndForgetBackend) SteerSupported() bool  { return false }
+func (fireAndForgetBackend) ResumeSupported() bool { return false }
+
+func TestBackendLimitsAreAdvertisedAndEnforced(t *testing.T) {
+	fake, _ := setupFakeBackend(t)
+	backendFactories["fake"] = func(string, map[string]any) (agentBackend, error) { return fireAndForgetBackend{fake}, nil }
+	_, out := callTool(t, handleMachines, map[string]any{})
+	raw, _ := json.Marshal(out["machines"])
+	if !strings.Contains(string(raw), `"modes":["new","",""],"steerableJobs":false,"transport":"fake"`) {
+		t.Fatalf("machines = %s", raw)
+	}
+	_, refused := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p", "session_id": "vendor-9"})
+	if refused["__error_text"] == nil || len(fake.spawned) != 0 {
+		t.Fatalf("resume on a backend without resume = %v", refused)
+	}
+	_, run := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p"})
+	id := run["job_id"].(string)
+	if _, s := callTool(t, handleSteer, map[string]any{"job_id": id, "text": "more"}); s["__error_text"] == nil || len(fake.steered) != 0 {
+		t.Fatalf("steer on a backend without steer = %v", s)
+	}
+	callTool(t, handleCancel, map[string]any{"job_id": id})
+}
+
 func TestBackendDeadlineReleasesVendorJob(t *testing.T) {
 	fake, _ := setupFakeBackend(t)
-	_, run := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p", "max_time": "1s"})
+	_, run := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p", "max_time": "1h"})
 	id := run["job_id"].(string)
+	job := globalStore.get(id)
+	job.mu.Lock()
+	job.deadlineTimer.Stop()
+	job.Deadline = time.Now().Add(-time.Second)
+	job.mu.Unlock()
+	globalStore.expireDeadline(job)
 	waitStatus(t, id, "error")
 	deadline := time.Now().Add(5 * time.Second)
 	for {
