@@ -105,7 +105,7 @@ func setupFakeBackend(t *testing.T) (*fakeBackend, string) {
 		backendCache = map[string]agentBackend{}
 		backendCacheMu.Unlock()
 	})
-	writeMachines(t, `{"cloud":{"kind":"fake","description":"Fake cloud"},"nyc2":{"sshHost":"farm","command":"runner","home":"/h"}}`)
+	writeMachines(t, `{"cloud":{"kind":"fake","description":"Fake cloud"},"remote-host":{"sshHost":"farm","command":"runner","home":"/h"}}`)
 	oldStore, oldSchedules := globalStore, globalSchedules
 	base := t.TempDir()
 	store, err := newJobStore(base)
