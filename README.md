@@ -80,7 +80,7 @@ Start an interactive `omp` session after installing the plugin.
 /supervisor status
 ```
 
-You should see `mode: hub-local`, `health: healthy`, `remote tool: registered by this plugin` (or `native remote tool` if your `omp` build ships its own), and an `agt_...` agent ID.
+You should see mode `hub-local` (or `client` on a remote client), `health: healthy`, `remote tool: registered by this plugin` (or `native remote tool` if your `omp` build ships its own), and an `agt_...` agent ID.
 
 2. Inspect the configured launch machines:
 
@@ -137,7 +137,7 @@ The session stores only job IDs, wave names, and event cursors, so resuming a se
 
 - **Mid-run steering:** `steer` (alias `message`) delivers input to a running RPC job. Set `mode` to `steer` (default, interrupts the current turn), `aside` (lands at a step boundary without aborting the active tool batch), or `follow_up` (runs when the agent would otherwise finish). Print-mode jobs and jobs whose hub restarted cannot be steered mid-run.
 - **Continuing finished jobs:** Sending `steer` or `message` to a finished `omp` job (`done`, `error`, or `canceled`) launches a new job that resumes the original session (`-r`), inheriting machine, `cwd`, model selector, effort, tool limits, and `maxTime`. Sending to an older link in a continuation chain walks forward to the newest link.
-- **Deadlines and `extend`:** Remote `omp` jobs and agent backend jobs default to `maxTime: "6h"` (local `omp` jobs without `max_time` have no limit). Valid durations run from `1s` to `24h`. Use `extend` with `to` and either `maxTime` (new total limit from start, such as `8h`) or `add` (added to the current deadline, such as `2h`). When a deadline expires, the Supervisor aborts the job with status `error`, exit code `124`, and `termination_reason: "timed_out"`.
+- **Deadlines and `extend`:** Remote `omp` jobs and agent backend jobs default to `maxTime: "6h"` (local `omp` jobs without `max_time` have no limit). Valid durations run from `1s` to `24h`. Use `extend` with `to` and either `maxTime` (new total limit from start, such as `8h`) or `add` (added to the current deadline, such as `2h`). When a deadline expires, the Supervisor aborts the job with status `error`, exit code `124`, and `termination_reason` set to `timed_out`.
 
 ### Waves and linked parents
 
@@ -208,7 +208,7 @@ This installs `~/.factory/.ssh/id_ed25519` on the computer; you can also append 
   --ssh-option HostKeyAlias=factory-omp-factory
 ```
 
-The entry saves `factoryComputer` in `machines.json`, and SSH connects through `ProxyCommand=<supervisor binary> factory-tunnel omp-factory`. Install `omp` on the computer (Node.js is included on the default image), then spawn with `machine: "omp-factory"`.
+The `--factory-computer` flag saves `factoryComputer` in `machines.json`, `--ssh-option` saves the SSH options, and SSH connects through `ProxyCommand=<supervisor binary> factory-tunnel omp-factory`. Install `omp` on the computer (Node.js is included on the default image), then spawn with `machine: "omp-factory"`.
 
 ### Cloud agent backends
 
@@ -246,7 +246,7 @@ Uses the Devin v3 API (`https://api.devin.ai`).
 ```
 
 - **Spawn arguments and options:** `model` picks the Devin mode. `sessionId` messages an existing Devin session. `options` accepts `repos`, `playbook_id`, `child_playbook_id`, `knowledge_ids`, `secret_ids`, `secret_env` (names of hub environment variables sent once as session secrets), `attachment_urls`, `session_links`, `tags`, `max_acu_limit`, `platform`, `resumable`, `memory_enabled`, and `structured_output_schema`.
-- **Lifecycle and output:** `new`, `claimed`, `resuming`, and `running` map to `running`; finished, waiting for user, or inactivity-suspended map to `done`; quota or credit suspension maps to `error`. Steering a `done` job reopens the session. `cancel` and deadlines terminate and archive the session. Requests honor `Retry-After` on 429, and session creation is never retried after a server error. `status` and `result` include `status_detail`, `url`, `pull_requests`, and `usage` (`unit: "acu"`); `result` adds attachments and structured output.
+- **Lifecycle and output:** `new`, `claimed`, `resuming`, and `running` map to `running`; finished, waiting for user, or `suspended` for inactivity map to `done`; `suspended` for quota or credit reasons maps to `error`. Steering a `done` job reopens the session. `cancel` and deadlines terminate and archive the session. Requests honor `Retry-After` on 429, and session creation is never retried after a server error. `status` and `result` include `status_detail`, `url`, `pull_requests`, and `usage` (`unit: "acu"`); `result` adds attachments and structured output.
 - **Inventories:** `sessions`, `session` (via `session` op with `sessionId`), `playbooks`, `knowledge`, `secrets` (metadata only), `snapshots`, `blueprints`, `platform`.
 
 #### Cursor and Grok Build Cloud Agents (`cursor`, `grok-cloud`)
@@ -282,7 +282,7 @@ Runs a job as a headless Droid turn through the Execute API (`https://api.factor
 - **Spawn arguments and options:** Target resolution checks `session` (same as `sessionId`), then `computer` (by ID or name), then `environment` (fresh computer from that Environment, or the org default). `model` takes a Factory model ID or `model:effort`; `reasoning_effort` sets effort explicitly on new sessions. `autonomy` (`off`, `low`, `medium`, `high`) applies after start. Fresh computers are deleted on completion or cancellation unless `keep: true` is set; existing computers and sessions are never deleted. `cancel` interrupts the running turn.
 - **Approval policies (`approval_policy`):**
   - `read-only` (default): approves `low`-impact exec, MCP, script, and sandbox read calls once; denies writes, patches, edits, missions, and higher-impact commands; cancels AskUser prompts.
-  - `escalate`: approves read-only calls and leaves others pending in `status.pending_approvals` (`status_detail: "waiting_approval"`). Answer them with `steer` using `approve` or `deny` (optionally followed by a request ID). Any other `steer` text sends a follow-up turn.
+  - `escalate`: approves read-only calls and leaves others pending in `pending_approvals` on `status` (with `status_detail` set to `waiting_approval`). Answer them with `steer` using `approve` or `deny` (optionally followed by a request ID). Any other `steer` text sends a follow-up turn.
   - `deny`: denies every prompt.
   - `approve`: approves every prompt once (never persistent "always" choices).
 - **Output and inventories:** `status` and `result` carry `factory_session_id`, `factory_computer_id`, `session_url`, whether a fresh computer was kept or deleted, and `factoryCredits` usage when reported. If the elicitation API is disabled for your organization, the job notes it once and prompts must be answered in the Factory app. Inventories: `sessions`, `computers`, `environments`.
@@ -293,14 +293,14 @@ Each backend below uses one API key (and `_FILE` variant re-read on every reques
 
 | Kind | API and base URL | Required env vars | Spawn `options` | Steer | Cancel | Default poll | Inventories |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `jules` | Google Jules v1alpha (`jules.googleapis.com`, `X-Goog-Api-Key`) | `JULES_API_KEY` | `source`, `repo`, `repos`, `branch`, `auto_create_pr`, `require_plan_approval` | `:sendMessage`; `approve` approves a pending plan | Deletes session | `15s` | `sessions`, `sources`, `activities` |
+| `jules` | Google Jules v1alpha (`jules.googleapis.com`, `X-Goog-Api-Key`) | `JULES_API_KEY` | `POST /sessions`: `source` (`sources/...`) or `repo`/`repos`, `branch`, `auto_create_pr`, `require_plan_approval` | `:sendMessage`; `approve` approves a pending plan | Deletes session | `15s` | `sessions`, `sources`, `activities` |
 | `copilot` | GitHub Copilot agent tasks (`api.github.com`) | `COPILOT_AGENT_TOKEN` | `repo` (required), `repos`, `base_ref`, `head_ref`, `create_pull_request` (default `true`), `custom_agent`; `model` supported | `@copilot` PR comment | Untrack only | `20s` | `sessions` |
-| `openhands` | OpenHands Cloud V1 (`app.all-hands.dev`) | `OPENHANDS_API_KEY` | `repo`, `repos`, `branch` | `send-message` | Pauses sandbox | `15s` | `sessions`, `sandboxes` |
-| `ona` | Ona (Gitpod) Connect `AgentService` (`app.ona.com/api`) | `ONA_API_KEY` (optional `ONA_AGENT_ID`, `ONA_PROJECT_ID`) | `project_id`, `environment_id`, `context_url`, `repo`, `repos`, `mode` (`execution`, `planning`) | `SendToAgentExecution` | `StopAgentExecution` | `15s` | `sessions` |
-| `warp` | Warp Oz agent runs (`app.warp.dev/api/v1`) | `WARP_API_KEY` (optional `WARP_TEAM_UID`, `WARP_ENVIRONMENT_ID`) | `environment_id`, `mode` (`normal`, `plan`, `orchestrate`), `skill` | `followups` | `cancel` | `10s` | `sessions`, `environments`, `models` |
-| `amp` | Amp External API v2 (`ampcode.com/api/v2`) | `AMP_API_KEY` (optional `AMP_PROJECT`) | `project`, `agent_mode`, `orb_size`, `orb_provider`, `orb_sandbox`, `space_id`, `labels` | `steer` message while working | Untrack only | `10s` | `sessions`, `projects` |
-| `codegen` | Codegen API (`api.codegen.com`) | `CODEGEN_API_KEY`, `CODEGEN_ORG_ID` | `repo_id`, `agent_type` (`codegen`, `claude_code`); `model` supported | `agent/run/resume` | Untrack only | `15s` | `sessions` |
-| `kimi-agents` | Kimi Hosted Agents (`api.moonshot.ai/v1`, `KIMI_API_VERSION` default `2026-09-01-beta`) | `KIMI_API_KEY`, `KIMI_AGENT_ID`, `KIMI_ENVIRONMENT_ID` | `repo`, `repos`, `branch`, `mount_path`, `github_token_env` | `user.message` | `user.interrupt` | `10s` | `sessions`, `agents`, `environments` |
+| `openhands` | OpenHands Cloud V1 (`app.all-hands.dev/api/v1`) | `OPENHANDS_API_KEY` | `app-conversations` with `repo`, `repos`, `branch` | `send-message` | Pauses sandbox | `15s` | `sessions`, `sandboxes` |
+| `ona` | Ona (Gitpod) Connect `AgentService` (`app.ona.com/api`) | `ONA_API_KEY` (optional `ONA_AGENT_ID`, `ONA_PROJECT_ID`; machine options `agent_id`, `project_id`) | `StartAgent` + `SendToAgentExecution`: `project_id`, `environment_id`, `context_url`, `repo`, `repos`, `mode` (`execution`, `planning`) | `SendToAgentExecution` | `StopAgentExecution` | `15s` | `sessions` |
+| `warp` | Warp Oz agent runs (`app.warp.dev/api/v1`) | `WARP_API_KEY` (optional `WARP_TEAM_UID`, `WARP_ENVIRONMENT_ID`; machine options `team_uid`, `environment_id`) | `POST /agent/runs`: `environment_id`, `mode` (`normal`, `plan`, `orchestrate`), `skill` | `followups` | `cancel` | `10s` | `sessions`, `environments`, `models` |
+| `amp` | Amp External API v2 (`ampcode.com/api/v2`) | `AMP_API_KEY` (optional `AMP_PROJECT`) | `POST /threads`: `project`, `agent_mode`, `orb_size`, `orb_provider`, `orb_sandbox`, `space_id`, `labels` | `steer` message while working | Untrack only | `10s` | `sessions`, `projects` |
+| `codegen` | Codegen API (`api.codegen.com`) | `CODEGEN_API_KEY`, `CODEGEN_ORG_ID` | `agent/run`: `repo_id`, `agent_type` (`codegen`, `claude_code`); `model` supported | `agent/run/resume` | Untrack only | `15s` | `sessions` |
+| `kimi-agents` | Kimi Hosted Agents (`api.moonshot.ai/v1`, `kimi-api-version` header via `KIMI_API_VERSION`, default `2026-09-01-beta`) | `KIMI_API_KEY`, `KIMI_AGENT_ID`, `KIMI_ENVIRONMENT_ID` | `POST /sessions` + `user.message`: `repo`, `repos`, `branch`, `mount_path`, `github_token_env` | `user.message` | `user.interrupt` | `10s` | `sessions`, `agents`, `environments` |
 
 When a vendor state pauses for user input (idle thread or pending plan approval), the job transitions to `done` and `steer` reopens it. Collected pull request links appear in `pull_requests`, and `result` carries vendor extras such as Jules patches, OpenHands git changes, Ona outputs, and Amp usage.
 
@@ -352,7 +352,7 @@ Without a policy file or machine `policy` blocks, every caller may use every too
 `policy.json` maps named callers to SHA-256 digests of secret caller tokens (`printf %s "$TOKEN" | sha256sum`). Clients send their token in one of two ways:
 
 - **`X-Supervisor-Caller-Token` header:** Set `SUPERVISOR_CALLER_TOKEN` or `caller_token` in `~/.omp/agent/supervisor-connection.json`. The plugin's `.mcp.json` forwards `SUPERVISOR_CALLER_TOKEN` automatically.
-- **`Authorization: Bearer` header:** If `X-Supervisor-Caller-Token` is absent, a bearer token whose SHA-256 matches a caller identifies that caller. Listing a registry enrollment token's hash identifies clients that authenticate with it.
+- **`Authorization` bearer header (`Authorization: Bearer`):** If `X-Supervisor-Caller-Token` is absent, a bearer token whose SHA-256 matches a caller identifies that caller. Listing a registry enrollment token's hash identifies clients that authenticate with it.
 
 Requests without a recognized token are treated as `anonymous`. When `SUPERVISOR_MCP_AUTH` requires authentication, a recognized caller token also passes the `/mcp` bearer gate. Behind an MCP proxy or gateway, forward `X-Supervisor-Caller-Token` from the caller because identity is possession of the token, never the network hop. Treat caller tokens as secrets (`0600` files, private transport).
 
@@ -438,7 +438,7 @@ Before launching on an `omp` host, the Supervisor queries `omp models --policy -
 - Roles such as `@task` resolve against the destination's `modelRoles`. Omitting `model` runs the destination's `@default` role.
 - Canonical `provider/id:level` selectors and explicit `fallback` entries are rewritten to the destination's configured route when the destination maps them.
 - Child `omp` processes run with `OMP_MODEL_POLICY=enforce` so they apply the host policy to their own model switches.
-- **`fallback` modes:** A concrete `model` defaults to `fallback: "none"` (no fallback chains; if another model answers, the model guard stops the job with `termination_reason: "model_guard"` and exit code `125`). `fallback: "chain"` uses the destination's fallback chains (the default for roles). A comma-separated list of concrete `provider/model` selectors allows only those fallbacks in order.
+- **`fallback` modes:** A concrete `model` defaults to `none` (no fallback chains; if another model answers, the model guard stops the job with `termination_reason` set to `model_guard` and exit code `125`). `chain` uses the destination's fallback chains (the default for roles and the default model). A comma-separated list of concrete `provider/model` selectors allows only those fallbacks in order.
 
 ### Model policy on agent backends
 
@@ -476,6 +476,7 @@ The plugin registers the `cron` tool and `/supervisor cron`. Each cron run is a 
 - **Missed runs and retries:** An occurrence delayed past its grace window (half the period, clamped to `2m..2h`) runs once on recovery when `missed: "catch_up"` (default) or is skipped when `missed: "skip"`. A cron never overlaps itself. Failed runs retry `retries` times (`0..5`, default `1`) with backoff (`1m`, `4m`, `16m`, `1h`). At most `SUPERVISOR_CRON_MAX_CONCURRENT` (default `4`) cron runs execute concurrently.
 - **Silent runs:** A run whose final message is `[SILENT]` (or starts or ends with that line) is recorded in history with status `silent` and not delivered.
 - **Delivery targets (`deliver`):** Failed deliveries retry from a durable outbox (up to 6 attempts: `30s`, `2m`, `10m`, `30m`, `1h`). `${VAR}` references in `url` and `headers` expand from the Supervisor's environment so secrets stay out of cron files.
+- **Management actions:** `create`, `list`, `get`, `history` (each run's job ID, report, and delivery results), `update`, `pause`, `resume`, `run` (immediate run), and `delete`.
 
 | Type | Shorthand | Object fields | Behavior |
 | --- | --- | --- | --- |
@@ -569,7 +570,7 @@ Registrations persist under `<SUPERVISOR_DATA_DIR>/agents/`. Without a heartbeat
 | `SUPERVISOR_PORT` | `18200` | Plugin | Port used when the plugin bootstraps the local hub. |
 | `SUPERVISOR_DATA_DIR` | `~/.omp/supervisor` | Server, plugin | Directory for jobs, logs, schedules, crons, agents, and `registry-token`. |
 | `SUPERVISOR_MACHINE` | OS hostname, then `supervisor-local` | Server, client | Local machine ID in `machines` and default reported machine alias. |
-| `OMP_BIN`, `OMP_PATH` | `~/.local/bin/omp`, then `PATH`, `/usr/local/bin/omp`, `/usr/bin/omp` | Server, client | Path to the `omp` executable used for jobs. |
+| `OMP_BIN`, `OMP_PATH` | `~/.local/bin/omp`, then `PATH`, `/usr/local/bin`, `/usr/bin` | Server, client | Path to the `omp` executable used for jobs. |
 | `OMP_SESSIONS_DIR` | `~/.omp/agent/sessions` | Server | Directory scanned by `sessions` and `session`. |
 | `SUPERVISOR_MCP_AUTH` | `auto` | Server | `/mcp` bearer gate: `auto` (required off loopback), `required`, or `off`. |
 | `SUPERVISOR_POLICY_FILE` | `~/.omp/supervisor/policy.json` | Server | Path to the access policy file. |
