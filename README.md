@@ -60,6 +60,8 @@ The hub runs jobs on other machines over ssh. On the hub:
 
 A machine can be a vendor's cloud agent instead of an omp host. Jobs keep the usual contract: `remote spawn` returns a `sub_` id, `status`, `events`, `result`, `steer`/`message` and `cancel` work on it, completion delivery and `max_time` apply. The Supervisor polls the vendor and writes its transcript to the job's events log.
 
+A backend states what it supports in `machines` (`capabilities.backend`: `steer`, `resume`, `cancel`, `events`). The Supervisor refuses `steer` and spawn with `sessionId` before calling a backend that lacks them; on a backend without `cancel`, `cancel` and deadlines only end tracking, the job's status says the vendor job keeps running (`vendor_cancel`), and `released` is false.
+
 Devin (v3 API, `https://api.devin.ai`) is the first backend. Configure it with environment variables on the Supervisor host:
 
 - `DEVIN_API_KEY`: a service user key (`cog_...`) or personal API key. This is the documented credential.
@@ -78,6 +80,12 @@ With a credential set, `devin` appears in `machines` without configuration. To r
 Status maps Devin's state: `new`/`claimed`/`resuming` and `running` (working, waiting for approval) are `running`; waiting for the user or finished is `done`; `suspended` for inactivity is `done`, for quota or credit reasons `error`. `status` and `result` carry `status_detail`, `url`, `pull_requests` and `usage` (`{"unit":"acu","used":...,"limit":...}`); `result` adds attachments and structured output. Steering a `done` job sends a follow-up to the same session and the job runs again. `cancel` terminates the session and archives it; a job ended by its deadline is released the same way. Requests honour `Retry-After` on 429 and are spaced so polling never bursts; session creation is never retried after a server error, so a failure cannot start a second billed session.
 
 `remote` op `machines` with `machine` set to a backend lists its modes and inventories; add `inventory` for one of `sessions`, `session` (with `sessionId` through op `session`), `playbooks`, `knowledge`, `secrets` (metadata only), `snapshots`, `blueprints` or `platform`.
+
+### Cursor and Grok Build Cloud Agents (`cursor`, `grok-cloud`)
+
+One backend serves both: Grok Build Cloud Agents is the Cursor Cloud Agents API (`https://api.cursor.com`, v1) with a Grok dashboard key. Set `CURSOR_API_KEY` (Cursor dashboard key) or `GROK_CLOUD_API_KEY` (key from grok.com/dashboard/api-keys); `_FILE` variants are re-read on every request, and `CURSOR_API_URL`/`GROK_CLOUD_API_URL`/`*_POLL_INTERVAL` are optional. A set key makes the machine appear without configuration. Machine options: `api_key_env`, `api_key_file`, `base_url`, `default_model`, `env_type` (`cloud`, `pool`, `machine`) with `env_name`, `poll_interval`.
+
+Spawn creates an agent and its first run (`agentId` is derived from the job id, so a retried create cannot start a second agent). `model` is a model id from inventory `models`. Spawn options: `repos` (`url`, `url@ref` or `{url, startingRef, prUrl}`), `repo` with `ref`, `auto_create_pr`, `work_on_current_branch`, `skip_reviewer_request`, `mode` (`agent`, `plan`), `env_type`/`env_name`, `secret_env` (host variable names sent as `envVars`), `mcp_servers`, `model_params`. Steer sends `delivery: steer` into a running turn (a queued steer is adopted as the agent's next run) or a follow-up run after the run ended. Cancel stops the active run; the agent and its branch stay. Status maps run states: `CREATING`/`RUNNING`/`WAITING_FOR_BACKGROUND_WORK` are `running`, `FINISHED` is `done`, `ERROR`/`EXPIRED` are `error`, `CANCELLED` is `canceled`; `usage` is the agent's token total. Inventories: `sessions` (agents), `session`, `runs`, `models`, `repositories`, `environments`, `usage`, `artifacts`, `me`.
 
 ## Windows
 
