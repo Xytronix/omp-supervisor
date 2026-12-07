@@ -79,6 +79,21 @@ Status maps Devin's state: `new`/`claimed`/`resuming` and `running` (working, wa
 
 `remote` op `machines` with `machine` set to a backend lists its modes and inventories; add `inventory` for one of `sessions`, `session` (with `sessionId` through op `session`), `playbooks`, `knowledge`, `secrets` (metadata only), `snapshots`, `blueprints` or `platform`.
 
+## Self-hosted ACP agents
+
+A machine of kind `acp` runs an [Agent Client Protocol](https://agentclientprotocol.com) agent on one of your hosts and drives it over its stdio: `grok agent stdio`, `devin acp`, `droid exec --output-format acp`, `claude-agent-acp`, `codex-acp`, `gemini --acp`, or any other ACP agent. The Supervisor starts it locally, or over SSH when the entry has `sshHost`. Jobs keep the usual contract, cron runs included.
+
+```json
+{"build-grok": {"kind": "acp", "sshHost": "build-host", "home": "/home/me",
+  "options": {"agent": "grok", "auth_method": "grok.com", "path": ["~/.local/bin"], "cwd": "~/work"}}}
+```
+
+Options: `agent` (`grok`, `devin`, `droid`, `claude`, `codex`, `gemini`) or `command` (argv) plus `args`; `path` (directories put in front of `PATH`); `env` (non-secret variables); `cwd` (default working directory, absolute or `~/` against `home`; a job's `cwd` wins); `model` (set through the agent's `model` config option); `mode`; `effort` (the `thought_level` option); `models` (selectors shown by `machines`); `auth_method` (called with `authenticate` before the first session); `permissions` (`allow`, the default, or `reject`); `mcp_servers`; `poll_interval` (default `2s`); `idle_timeout` (default `30m`).
+
+Credentials: the agent uses its own login on its host. With `token_command` and `token_env` the Supervisor runs the command on its own host each time it starts the agent and passes the printed token (bare, or JSON with `access_token`) in that variable: in the environment locally, as the first stdin line over SSH, never on a command line. Nothing is stored.
+
+The Supervisor advertises no file system or terminal capability, so the agent uses its own tools, and declines elicitations. Steering during a turn queues the message as the next prompt. The agent stays up between turns, so a steer after `done` continues the same session; `cancel`, the deadline or `idle_timeout` stops it, and a later steer (also after a Supervisor restart, which marks a running job `error`) starts it again and resumes the session with `session/resume` or `session/load`. `machines` with the machine lists `sessions` and `models` from the agent and `live` connections.
+
 ## Windows
 
 The hub, clients and spawn targets all run on Windows. The bootstrap uses `supervisor-windows-amd64.exe` or `supervisor-windows-arm64.exe` and starts it without a console window. For a Windows spawn target, enable the OpenSSH server and install Node.js and omp on it.
