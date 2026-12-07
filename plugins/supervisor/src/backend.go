@@ -147,45 +147,58 @@ func implicitBackendViews(targets map[string]remoteMachine) []machineView {
 	var out []machineView
 	for _, kind := range kinds {
 		if b, err := cachedBackend(kind, kind, nil, false); err == nil && b != nil {
-			out = append(out, machineView{ID: kind, Description: kind + " cloud agent", Capabilities: backendCapabilities(kind, b)})
+			out = append(out, machineView{ID: kind, Description: kind + " cloud agent", Capabilities: backendCapabilities(kind, capabilitiesOf(b))})
 		}
 	}
 	return out
 }
 
-type backendLimits interface {
-	SteerSupported() bool
-	ResumeSupported() bool
+type backendCaps struct {
+	Steer  bool `json:"steer"`
+	Resume bool `json:"resume"`
+	Cancel bool `json:"cancel"`
+	Events bool `json:"events"`
 }
 
-func backendSupports(b agentBackend) (steer, resume bool) {
-	if l, ok := b.(backendLimits); ok {
-		return l.SteerSupported(), l.ResumeSupported()
-	}
-	return true, true
+type backendCapabilityReporter interface {
+	Capabilities() backendCaps
 }
 
-func backendCapabilities(kind string, b agentBackend) machineCapabilities {
-	steer, resume := true, true
-	if b != nil {
-		steer, resume = backendSupports(b)
+func capabilitiesOf(b agentBackend) backendCaps {
+	if r, ok := b.(backendCapabilityReporter); ok {
+		return r.Capabilities()
 	}
+	return backendCaps{Steer: true, Resume: true, Cancel: true, Events: true}
+}
+
+func backendCapabilities(kind string, caps backendCaps) machineCapabilities {
 	var c machineCapabilities
 	c.Launch.Transport = kind
 	c.Launch.Modes[0] = "new"
-	if resume {
+	if caps.Resume {
 		c.Launch.Modes[1] = "resume"
 	}
-	if steer {
+	if caps.Steer {
 		c.Launch.Modes[2] = "steer"
 	}
-	c.Launch.SteerableJobs = steer
+	c.Launch.SteerableJobs = caps.Steer
 	c.Sessions.Discovery = "backend"
+	c.Backend = &caps
 	return c
+}
+
+func configuredBackendCaps(alias string, target remoteMachine) backendCaps {
+	if b, err := cachedBackend(alias, target.Kind, target.Options, true); err == nil && b != nil {
+		return capabilitiesOf(b)
+	}
+	return capabilitiesOf(nil)
 }
 
 func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 	store, schedules := globalStore, globalSchedules
+	if spec.SessionID != "" && !capabilitiesOf(b).Resume {
+		return nil, fmt.Errorf("machine %q is a %s backend that cannot resume a vendor session; spawn without session_id", alias, b.Kind())
+	}
 	if len(spec.Tools) > 0 || spec.MaxCost != "" || spec.Continue || spec.Yolo {
 		return nil, fmt.Errorf("machine %q is a %s backend: tools, max_cost, continue and yolo apply to omp jobs only", alias, b.Kind())
 	}
@@ -219,10 +232,6 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 	defer cancel()
 	var state json.RawMessage
 	var snap backendSnapshot
-	if _, resume := backendSupports(b); spec.SessionID != "" && !resume {
-		_ = os.Remove(logPath)
-		return nil, fmt.Errorf("machine %q (%s) cannot attach to an existing session; spawn without sessionId", alias, b.Kind())
-	}
 	if spec.SessionID != "" {
 		state, snap, err = b.Resume(ctx, spec.SessionID, bspec)
 	} else {
@@ -543,14 +552,14 @@ func steerBackendJob(j *Job, mode, text string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !capabilitiesOf(b).Steer {
+		return nil, fmt.Errorf("job %s runs on a %s backend that takes no follow-up messages; spawn a new job", j.ID, j.Backend)
+	}
 	j.mu.RLock()
 	status := j.Status
 	j.mu.RUnlock()
 	if status == "canceled" {
 		return nil, fmt.Errorf("job %s was canceled; spawn a new job", j.ID)
-	}
-	if steer, _ := backendSupports(b); !steer {
-		return nil, fmt.Errorf("job %s runs on %s, which takes no follow-up messages; spawn a new job", j.ID, j.Backend)
 	}
 	j.backendMu.Lock()
 	j.mu.RLock()
@@ -598,14 +607,19 @@ func cancelBackendJob(ctx context.Context, j *Job) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	caps := capabilitiesOf(b)
 	j.backendMu.Lock()
 	j.mu.RLock()
 	state := j.BackendState
+	untracked := untrackedSnapshotLocked(j)
 	j.mu.RUnlock()
-	next, snap, err := b.Cancel(ctx, state)
-	if err != nil {
-		j.backendMu.Unlock()
-		return nil, err
+	next, snap := state, untracked
+	if caps.Cancel {
+		next, snap, err = b.Cancel(ctx, state)
+		if err != nil {
+			j.backendMu.Unlock()
+			return nil, err
+		}
 	}
 	j.mu.Lock()
 	wasRunning := j.Status == "running"
@@ -636,13 +650,25 @@ func cancelBackendJob(ctx context.Context, j *Job) (map[string]any, error) {
 			globalSchedules.onJobTerminal(j.ID)
 		}
 	}
-	return map[string]any{"job_id": j.ID, "id": j.ID, "status": status, "canceled": wasRunning, "released": true, "backend": j.Backend}, nil
+	return map[string]any{"job_id": j.ID, "id": j.ID, "status": status, "canceled": wasRunning, "released": caps.Cancel, "backend": j.Backend}, nil
+}
+
+func untrackedSnapshotLocked(j *Job) backendSnapshot {
+	fields := make(map[string]any, len(j.BackendFields)+1)
+	for k, v := range j.BackendFields {
+		fields[k] = v
+	}
+	fields["vendor_cancel"] = "unsupported: the vendor job keeps running; only Supervisor tracking stopped"
+	return backendSnapshot{Detail: "untracked", Fields: fields, Usage: j.BackendUsage}
 }
 
 func (s *JobStore) releaseBackendAfterStop(j *Job) {
 	b, err := backendForJob(j)
 	if err != nil {
 		log.Printf("job %s: release: %v", j.ID, err)
+		return
+	}
+	if !capabilitiesOf(b).Cancel {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -674,7 +700,7 @@ func handleBackendInventory(ctx context.Context, machine, what string, args map[
 		return mcp.NewToolResultError(fmt.Sprintf("machine %q is not an agent backend; inventory applies to backend machines", machine)), nil
 	}
 	if what == "" {
-		return jsonToolResult(map[string]any{"machine": alias, "kind": b.Kind(), "models": b.Models(), "inventories": b.Inventories()})
+		return jsonToolResult(map[string]any{"machine": alias, "kind": b.Kind(), "models": b.Models(), "inventories": b.Inventories(), "capabilities": capabilitiesOf(b)})
 	}
 	items, err := b.List(ctx, what, args)
 	if err != nil {

@@ -182,6 +182,7 @@ type machineCapabilities struct {
 		Discovery            string `json:"discovery"`
 		RequiresRegistration bool   `json:"requiresRegistration"`
 	} `json:"sessions"`
+	Backend *backendCaps `json:"backend,omitempty"`
 }
 
 func launchCapabilities(transport string) machineCapabilities {
@@ -251,14 +252,13 @@ func listMachineViews() ([]machineView, error) {
 			if !backendKind(target.Kind) {
 				return nil, fmt.Errorf("remote machine %q has unknown kind %q", alias, target.Kind)
 			}
-			b, _ := cachedBackend(alias, target.Kind, target.Options, true)
 			description := target.Description
 			if description == "" {
 				description = target.Kind + " cloud agent"
 			}
 			views = append(views, machineView{
 				ID: alias, Description: boundedMetadata(description, 1024),
-				Default: alias == defaultID, Capabilities: backendCapabilities(target.Kind, b),
+				Default: alias == defaultID, Capabilities: backendCapabilities(target.Kind, configuredBackendCaps(alias, target)),
 			})
 			continue
 		}

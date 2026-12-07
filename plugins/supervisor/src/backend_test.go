@@ -214,29 +214,46 @@ func TestBackendJobLifecycle(t *testing.T) {
 	}
 }
 
-type fireAndForgetBackend struct{ *fakeBackend }
+type limitedBackend struct {
+	*fakeBackend
+	caps backendCaps
+}
 
-func (fireAndForgetBackend) SteerSupported() bool  { return false }
-func (fireAndForgetBackend) ResumeSupported() bool { return false }
+func (l limitedBackend) Capabilities() backendCaps { return l.caps }
 
-func TestBackendLimitsAreAdvertisedAndEnforced(t *testing.T) {
+func TestBackendCapabilitiesGateOperations(t *testing.T) {
 	fake, _ := setupFakeBackend(t)
-	backendFactories["fake"] = func(string, map[string]any) (agentBackend, error) { return fireAndForgetBackend{fake}, nil }
+	limited := limitedBackend{fakeBackend: fake, caps: backendCaps{Events: true}}
+	backendFactories["fake"] = func(string, map[string]any) (agentBackend, error) { return limited, nil }
+	backendCacheMu.Lock()
+	backendCache = map[string]agentBackend{}
+	backendCacheMu.Unlock()
+
 	_, out := callTool(t, handleMachines, map[string]any{})
 	raw, _ := json.Marshal(out["machines"])
-	if !strings.Contains(string(raw), `"modes":["new","",""],"steerableJobs":false,"transport":"fake"`) {
+	if !strings.Contains(string(raw), `"modes":["new","",""],"steerableJobs":false`) || !strings.Contains(string(raw), `"backend":{"cancel":false,"events":true,"resume":false,"steer":false}`) {
 		t.Fatalf("machines = %s", raw)
 	}
-	_, refused := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p", "session_id": "vendor-9"})
-	if refused["__error_text"] == nil || len(fake.spawned) != 0 {
-		t.Fatalf("resume on a backend without resume = %v", refused)
+	if _, inv := callTool(t, handleMachines, map[string]any{"machine": "cloud"}); inv["capabilities"] == nil {
+		t.Fatalf("inventory index without capabilities: %v", inv)
 	}
+	_, refused := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p", "session_id": "vendor-9"})
+	if msg, _ := refused["__error_text"].(string); !strings.Contains(msg, "cannot resume") || len(fake.spawned) != 0 {
+		t.Fatalf("resume on a no-resume backend = %v", refused)
+	}
+
 	_, run := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p"})
 	id := run["job_id"].(string)
 	if _, s := callTool(t, handleSteer, map[string]any{"job_id": id, "text": "more"}); s["__error_text"] == nil || len(fake.steered) != 0 {
-		t.Fatalf("steer on a backend without steer = %v", s)
+		t.Fatalf("steer on a no-steer backend = %v", s)
 	}
-	callTool(t, handleCancel, map[string]any{"job_id": id})
+	_, c := callTool(t, handleCancel, map[string]any{"job_id": id})
+	if c["status"] != "canceled" || c["released"] != false || fake.cancels() != 0 {
+		t.Fatalf("untrack cancel = %v cancels=%d", c, fake.cancels())
+	}
+	if _, st := callTool(t, handleStatus, map[string]any{"job_id": id}); st["status"] != "canceled" || st["status_detail"] != "untracked" || st["vendor_cancel"] == nil || st["url"] == nil {
+		t.Fatalf("status after untrack = %v", st)
+	}
 }
 
 func TestBackendDeadlineReleasesVendorJob(t *testing.T) {
