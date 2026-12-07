@@ -69,7 +69,7 @@ function agentPromptSource(source) {
     return out;
 }
 
-const SUPERVISOR_PLUGIN_VERSION = "0.5.0";
+const SUPERVISOR_PLUGIN_VERSION = "0.6.0";
 const SUPERVISOR_RELEASE_REPO = "Xytronix/omp-supervisor";
 const DEFAULT_HUB_URL = "";
 const SUPERVISOR_PORT = Number.isSafeInteger(Number(process.env.SUPERVISOR_PORT)) && Number(process.env.SUPERVISOR_PORT) > 0 ? Number(process.env.SUPERVISOR_PORT) : 18200;
