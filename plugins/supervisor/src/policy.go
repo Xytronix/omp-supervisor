@@ -181,6 +181,33 @@ func (p *modelPolicy) findModel(id string) (policyModel, bool) {
 	return policyModel{}, false
 }
 
+func (p *modelPolicy) route(id string) string {
+	if p == nil {
+		return id
+	}
+	for _, model := range p.Models {
+		if model.ID == id && model.Route != "" {
+			return model.Route
+		}
+	}
+	return id
+}
+
+func (p *modelPolicy) routeFallback(fallback string) string {
+	entries := explicitFallbacks(fallback)
+	if len(entries) == 0 {
+		return fallback
+	}
+	for i, entry := range entries {
+		base, level := splitLevel(entry)
+		entries[i] = p.route(base)
+		if level != "" {
+			entries[i] += ":" + level
+		}
+	}
+	return strings.Join(entries, ",")
+}
+
 func (p *modelPolicy) findModelSelector(selector string) (policyModel, string, bool) {
 	if model, ok := p.findModel(selector); ok {
 		return model, "", true

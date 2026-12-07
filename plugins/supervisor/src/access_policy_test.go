@@ -455,3 +455,36 @@ func TestRoleResolvesThroughDestinationOrDefersToTheGuard(t *testing.T) {
 		t.Fatalf("a listed role is allowed as configured: %+v %v", grant, err)
 	}
 }
+
+func TestCanonicalModelRunsThroughTheDestinationRoute(t *testing.T) {
+	dir := t.TempDir()
+	newTestStores(t)
+	writeMachines(t, `{}`)
+	stubDestinationPolicy(t)
+	loadMachinePolicy = func(context.Context, *remoteMachine) (*modelPolicy, error) {
+		return &modelPolicy{Configured: true, Mode: "enforce", Models: []policyModel{
+			{ID: "anthropic/claude-a", Route: "bifrost/omp-gw/anthropic/claude-a", Efforts: []string{"high"}, Available: true},
+			{ID: "devin/swe", Route: "bifrost/omp-gw/devin/swe", Efforts: []string{"max"}, Available: true},
+		}}, nil
+	}
+	fakeOmp(t, dir, "0")
+	_, payload := callTool(t, handleRun, map[string]any{"prompt": "p", "model": "anthropic/claude-a:high", "fallback": "devin/swe:max", "cwd": dir})
+	if errText(payload) != "" {
+		t.Fatalf("an in-policy canonical id was refused: %v", payload)
+	}
+	waitForJobSettled(t, payload["job_id"].(string))
+	argv, err := os.ReadFile(filepath.Join(dir, "argv.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(argv), "bifrost/omp-gw/anthropic/claude-a") {
+		t.Fatalf("the destination did not get its route for the canonical id: %s", argv)
+	}
+	overlay, err := os.ReadFile(globalStore.get(payload["job_id"].(string)).LogPath + ".config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(overlay), "bifrost/omp-gw/devin/swe:max") {
+		t.Fatalf("the fallback entry kept its canonical id: %s", overlay)
+	}
+}

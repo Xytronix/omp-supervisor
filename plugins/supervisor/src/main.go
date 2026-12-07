@@ -1510,7 +1510,13 @@ func startJob(spec jobSpec) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	plan, err := planFallback(rawModel, modelName, thinking, spec.Fallback)
+
+	fallback := spec.Fallback
+	if destination := policyForMachine(spec.Machine, remote); destination != nil && modelName != "" && !isModelRoleSelector(rawModel) {
+		modelName = destination.route(modelName)
+		fallback = destination.routeFallback(fallback)
+	}
+	plan, err := planFallback(rawModel, modelName, thinking, fallback)
 	if err != nil {
 		return nil, err
 	}
