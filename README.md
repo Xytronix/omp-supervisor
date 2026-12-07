@@ -116,7 +116,7 @@ A persistent Droid Computer can also be an ordinary spawn target that runs omp i
 
 Other relay or jump setups use `--proxy-command <command...>` (last on the line) instead of `--factory-computer`; `--ssh-option` accepts `User`, `Port`, `IdentityFile`, `IdentitiesOnly`, `HostKeyAlias`, `UserKnownHostsFile`, `StrictHostKeyChecking`, `HostName` and `ConnectTimeout`. A Factory computer bills compute while it runs; it pauses after idling.
 
-## Self-hosted ACP agents
+## Self-hosted agent servers (ACP, grok agent, codex app-server)
 
 A machine of kind `acp` runs an [Agent Client Protocol](https://agentclientprotocol.com) agent on one of your hosts and drives it over its stdio: `grok agent stdio`, `devin acp`, `droid exec --output-format acp`, `claude-agent-acp`, `codex-acp`, `gemini --acp`, or any other ACP agent. The Supervisor starts it locally, or over SSH when the entry has `sshHost`. Jobs keep the usual contract, cron runs included.
 
@@ -130,6 +130,12 @@ Options: `agent` (`grok`, `devin`, `droid`, `claude`, `codex`, `gemini`) or `com
 Credentials: the agent uses its own login on its host. With `token_command` and `token_env` the Supervisor runs the command on its own host each time it starts the agent and passes the printed token (bare, or JSON with `access_token`) in that variable: in the environment locally, as the first stdin line over SSH, never on a command line. Nothing is stored.
 
 The Supervisor advertises no file system or terminal capability, so the agent uses its own tools, and declines elicitations. Steering during a turn queues the message as the next prompt. The agent stays up between turns, so a steer after `done` continues the same session; `cancel`, the deadline or `idle_timeout` stops it, and a later steer (also after a Supervisor restart, which marks a running job `error`) starts it again and resumes the session with `session/resume` or `session/load`. `machines` with the machine lists `sessions` and `models` from the agent and `live` connections.
+
+Kind `grok-agent` is `acp` with `grok agent stdio` as its command; set `auth_method: "grok.com"`, and either log grok in on the host or point `GROK_AUTH_PROVIDER_COMMAND` (in `env`) at a command that prints a token.
+
+Kind `codex-app-server` drives `codex app-server` over its JSON-RPC v2 protocol (`codex app-server generate-json-schema`). A job is a thread: prompts are `turn/start`, steering during a turn is `turn/steer`, cancel is `turn/interrupt`, release is `thread/unsubscribe`. Options: `approval_policy` (default `never`), `sandbox` (default `workspace-write`), `effort`, `approvals` (`decline`, the default, or `accept` for approval requests the policy still raises), and `login` (`api_key` or `chatgpt_tokens` with `token_command`, so the server runs on a credential minted per launch; refresh requests run the command again). Without `login` it uses the Codex login of its host.
+
+Spawn `thinking` (or a `model:level` suffix) sets the effort: `turn/start` effort for codex, the `thought_level` option for ACP agents that offer one (otherwise status shows `effort_note`). It overrides the machine `effort`.
 
 ## Windows
 

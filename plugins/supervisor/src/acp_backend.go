@@ -20,7 +20,10 @@ var acpAgentCommands = map[string][]string{
 	"gemini": {"gemini", "--acp"},
 }
 
-func init() { backendFactories["acp"] = newACPAgentBackend }
+func init() {
+	backendFactories["acp"] = newACPAgentBackend
+	backendKindDescriptions["acp"] = "self-hosted ACP agent"
+}
 
 func newACPAgentBackend(alias string, options map[string]any) (agentBackend, error) {
 	if options == nil {
@@ -267,9 +270,9 @@ func (p *acpProtocol) openSession(ctx context.Context, s *agentSession, resumeID
 			return err
 		}
 	}
-	if effort := s.b.option("effort"); effort != "" {
-		if err := p.setConfig(ctx, s, resp.ConfigOptions, "thought_level", effort); err != nil {
-			return fmt.Errorf("effort %q: %w", effort, err)
+	if s.effort != "" {
+		if err := p.setEffort(ctx, s, resp.ConfigOptions); err != nil {
+			return err
 		}
 	}
 	s.mu.Lock()
@@ -313,6 +316,39 @@ func configCurrent(opts []acpConfigOption, category string) string {
 		}
 	}
 	return ""
+}
+
+func (p *acpProtocol) setEffort(ctx context.Context, s *agentSession, opts []acpConfigOption) error {
+	offered := false
+	for _, o := range opts {
+		if o.Category == "thought_level" || o.ID == "thought_level" {
+			offered = true
+		}
+	}
+	if !offered {
+		if s.requested {
+			s.mu.Lock()
+			s.effortNote = "the agent offers no effort setting; thinking " + s.effort + " was not applied"
+			s.mu.Unlock()
+			return nil
+		}
+		return fmt.Errorf("effort %q: the agent has no thought_level option", s.effort)
+	}
+	if err := p.setConfig(ctx, s, opts, "thought_level", s.effort); err != nil {
+		if s.requested && !rpcIsWire(err) {
+			s.mu.Lock()
+			s.effortNote = "thinking " + s.effort + " was not applied: " + err.Error()
+			s.mu.Unlock()
+			return nil
+		}
+		return fmt.Errorf("effort %q: %w", s.effort, err)
+	}
+	return nil
+}
+
+func rpcIsWire(err error) bool {
+	var w *rpcWireError
+	return errors.As(err, &w)
 }
 
 func (p *acpProtocol) setConfig(ctx context.Context, s *agentSession, opts []acpConfigOption, category, value string) error {

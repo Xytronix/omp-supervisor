@@ -473,6 +473,7 @@ func eventTexts(events []backendEvent) []string {
 
 func TestProtocolSchemasRejectOffSchemaMessages(t *testing.T) {
 	acp := loadProtoSchema(t, "acp-v1-schema.json")
+	codex := loadProtoSchema(t, "codex-app-server-v2-schema.json")
 	cases := []struct {
 		s      *protoSchema
 		method string
@@ -485,6 +486,12 @@ func TestProtocolSchemasRejectOffSchemaMessages(t *testing.T) {
 		{acp, "session/prompt", "Response", `{"stopReason":"finished"}`, false},
 		{acp, "session/request_permission", "Response", `{"outcome":{"outcome":"selected","optionId":"a"}}`, true},
 		{acp, "session/request_permission", "Response", `{"outcome":{"outcome":"approved"}}`, false},
+		{codex, "turn/start", "Request", `{"threadId":"t","input":[{"type":"text","text":"x","text_elements":[]}]}`, true},
+		{codex, "turn/start", "Request", `{"input":[]}`, false},
+		{codex, "item/commandExecution/requestApproval", "Response", `{"decision":"decline"}`, true},
+		{codex, "item/commandExecution/requestApproval", "Response", `{"decision":"denied"}`, false},
+		{codex, "execCommandApproval", "Response", `{"decision":"denied"}`, false},
+		{codex, "execCommandApproval", "Response", `{"decision":{"denied":{"rejection":"no"}}}`, true},
 	}
 	for _, c := range cases {
 		err := c.s.check(c.method, c.part, json.RawMessage(c.msg))

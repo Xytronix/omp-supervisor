@@ -19,6 +19,7 @@ type acpFake struct {
 	caps        map[string]any
 	authMethods []any
 	newErr      *rpcWireError
+	thought     bool
 	canceled    chan struct{}
 	release     chan struct{}
 	permission  []string
@@ -28,6 +29,11 @@ type acpFake struct {
 var acpModelOption = map[string]any{
 	"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m-small",
 	"options": []any{map[string]any{"value": "m-small", "name": "Small"}, map[string]any{"value": "m-large", "name": "Large"}},
+}
+
+var acpThoughtOption = map[string]any{
+	"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "high",
+	"options": []any{map[string]any{"value": "low", "name": "Low"}, map[string]any{"value": "high", "name": "High"}},
 }
 
 func newACPFake(t *testing.T) *acpFake {
@@ -59,7 +65,11 @@ func (a *acpFake) serveRequest(c *fakeConn, method string, params json.RawMessag
 		if a.newErr != nil {
 			return nil, a.newErr
 		}
-		return map[string]any{"sessionId": "sess-1", "configOptions": []any{acpModelOption}}, nil
+		opts := []any{acpModelOption}
+		if a.thought {
+			opts = append(opts, acpThoughtOption)
+		}
+		return map[string]any{"sessionId": "sess-1", "configOptions": opts}, nil
 	case "session/resume", "session/close", "session/set_mode":
 		return map[string]any{}, nil
 	case "session/set_config_option":
@@ -519,4 +529,40 @@ func TestRunTokenCommand(t *testing.T) {
 	if _, err := newACPBackend("acp", "x", map[string]any{"agent": "grok", "token_env": "X"}); err == nil {
 		t.Fatal("token_env without token_command accepted")
 	}
+}
+
+func TestACPSpawnThinkingMapsToThoughtLevel(t *testing.T) {
+	a := newACPFake(t)
+	a.thought = true
+	b := testACPBackend(t, a, map[string]any{"effort": "high"})
+	state, snap, err := b.Spawn(context.Background(), backendSpawnSpec{JobID: "sub_acp_eff", Prompt: "x", Thinking: "low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sets []map[string]any
+	a.mu.Lock()
+	for _, raw := range a.params["session/set_config_option"] {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		sets = append(sets, m)
+	}
+	a.mu.Unlock()
+	if len(sets) != 1 || sets[0]["configId"] != "effort" || sets[0]["value"] != "low" || snap.Fields["effort"] != "low" {
+		t.Fatalf("thought_level sets = %v fields=%v", sets, snap.Fields)
+	}
+	refreshUntilDone(t, b, state)
+
+	plain := newACPFake(t)
+	b2 := testACPBackend(t, plain, nil)
+	state, snap, err = b2.Spawn(context.Background(), backendSpawnSpec{JobID: "sub_acp_eff2", Prompt: "x", Model: "m-large:xhigh"})
+	if err != nil || !strings.Contains(fmt.Sprint(snap.Fields["effort_note"]), "xhigh") || snap.Model != "m-large" {
+		t.Fatalf("unsupported thinking = %+v, %v", snap, err)
+	}
+	refreshUntilDone(t, b2, state)
+	b3 := testACPBackend(t, newACPFake(t), map[string]any{"effort": "high"})
+	if _, _, err := b3.Spawn(context.Background(), backendSpawnSpec{JobID: "sub_acp_eff3", Prompt: "x"}); err == nil || !strings.Contains(err.Error(), "thought_level") {
+		t.Fatalf("machine effort without option: %v", err)
+	}
+	a.assertClean()
+	plain.assertClean()
 }

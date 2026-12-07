@@ -17,6 +17,8 @@ type selfHostedState struct {
 	SessionID  string        `json:"session_id,omitempty"`
 	CWD        string        `json:"cwd,omitempty"`
 	Model      string        `json:"model,omitempty"`
+	Effort     string        `json:"effort,omitempty"`
+	EffortNote string        `json:"effort_note,omitempty"`
 	Status     string        `json:"status"`
 	Detail     string        `json:"detail,omitempty"`
 	StopReason string        `json:"stop_reason,omitempty"`
@@ -72,12 +74,14 @@ func (b *selfHostedBackend) option(key string) string {
 }
 
 type agentSession struct {
-	b     *selfHostedBackend
-	key   string
-	proto agentProtocol
-	link  *agentLink
-	rpc   *lineRPC
-	cwd   string
+	b         *selfHostedBackend
+	key       string
+	proto     agentProtocol
+	link      *agentLink
+	rpc       *lineRPC
+	cwd       string
+	effort    string
+	requested bool
 
 	mu         sync.Mutex
 	sessionID  string
@@ -100,6 +104,7 @@ type agentSession struct {
 	closed     bool
 	idle       *time.Timer
 	replaying  bool
+	effortNote string
 }
 
 var liveAgentSessions = struct {
@@ -344,6 +349,12 @@ func (s *agentSession) shutdown(ctx context.Context) {
 func (s *agentSession) fillStateLocked(st *selfHostedState) {
 	st.SessionID = s.sessionID
 	st.CWD = s.cwd
+	if s.requested {
+		st.Effort = s.effort
+	}
+	if s.effortNote != "" {
+		st.EffortNote = s.effortNote
+	}
 	if s.model != "" {
 		st.Model = s.model
 	}
@@ -381,6 +392,12 @@ func (b *selfHostedBackend) snapshot(st *selfHostedState) backendSnapshot {
 	}
 	if b.cmd.SSHHost != "" {
 		fields["agent_host"] = b.cmd.SSHHost
+	}
+	if st.Effort != "" {
+		fields["effort"] = st.Effort
+	}
+	if st.EffortNote != "" {
+		fields["effort_note"] = st.EffortNote
 	}
 	return backendSnapshot{Status: st.Status, Detail: st.Detail, SessionID: st.SessionID, Model: st.Model, Report: st.Report, Fields: fields, Usage: st.Usage}
 }
@@ -421,7 +438,7 @@ func (b *selfHostedBackend) resolveCWD(cwd string) (string, error) {
 	return cwd, nil
 }
 
-func (b *selfHostedBackend) connect(ctx context.Context, key, cwd, model, resumeID string, openSession bool) (*agentSession, error) {
+func (b *selfHostedBackend) connect(ctx context.Context, key, cwd, model, effort, resumeID string, openSession bool) (*agentSession, error) {
 	cmd := b.cmd
 	cmd.Dir = cwd
 	if b.tokenCommand != "" && b.tokenEnv != "" {
@@ -435,7 +452,10 @@ func (b *selfHostedBackend) connect(ctx context.Context, key, cwd, model, resume
 	if err != nil {
 		return nil, fmt.Errorf("machine %q: %w", b.alias, err)
 	}
-	s := &agentSession{b: b, key: key, link: link, cwd: cwd, model: model, status: "running"}
+	s := &agentSession{b: b, key: key, link: link, cwd: cwd, model: model, effort: effort, requested: effort != "", status: "running"}
+	if s.effort == "" {
+		s.effort = b.option("effort")
+	}
 	s.proto = b.newProtocol(b)
 	s.rpc = newLineRPC(link.stdout, link.stdin, s.proto.tagged(),
 		func(method string, params json.RawMessage) (any, *rpcWireError) {
@@ -491,11 +511,11 @@ func (b *selfHostedBackend) begin(ctx context.Context, resumeID string, spec bac
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
-	model := strings.TrimSpace(spec.Model)
+	model, effort, _ := parseModelAndThinking(strings.TrimSpace(spec.Model), strings.TrimSpace(spec.Thinking))
 	if model == "" {
 		model = b.defaultModel
 	}
-	s, err := b.connect(ctx, spec.JobID, cwd, model, resumeID, true)
+	s, err := b.connect(ctx, spec.JobID, cwd, model, effort, resumeID, true)
 	if err != nil {
 		return nil, backendSnapshot{}, err
 	}
@@ -547,7 +567,7 @@ func (b *selfHostedBackend) Steer(ctx context.Context, state json.RawMessage, me
 		if st.SessionID == "" {
 			return nil, backendSnapshot{}, errors.New("the agent never opened a session; spawn a new job")
 		}
-		if s, err = b.connect(ctx, st.Key, st.CWD, st.Model, st.SessionID, true); err != nil {
+		if s, err = b.connect(ctx, st.Key, st.CWD, st.Model, st.Effort, st.SessionID, true); err != nil {
 			return nil, backendSnapshot{}, err
 		}
 	}
@@ -648,7 +668,7 @@ func (b *selfHostedBackend) List(ctx context.Context, what string, args map[stri
 		if err != nil {
 			return nil, err
 		}
-		s, err := b.connect(ctx, "probe", cwd, "", "", false)
+		s, err := b.connect(ctx, "probe", cwd, "", "", "", false)
 		if err != nil {
 			return nil, err
 		}

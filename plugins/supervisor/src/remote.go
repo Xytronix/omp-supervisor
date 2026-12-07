@@ -309,7 +309,7 @@ func listMachineViews() ([]machineView, error) {
 			}
 			description := target.Description
 			if description == "" {
-				description = target.Kind + " cloud agent"
+				description = backendDescription(target.Kind)
 			}
 			views = append(views, machineView{
 				ID: alias, Description: boundedMetadata(description, 1024),
