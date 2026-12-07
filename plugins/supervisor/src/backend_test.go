@@ -68,7 +68,9 @@ func (f *fakeBackend) Cancel(_ context.Context, st json.RawMessage) (json.RawMes
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.canceled++
-	return st, f.snap(), nil
+	snap := f.snap()
+	snap.Fields = map[string]any{"released": true}
+	return st, snap, nil
 }
 
 func (f *fakeBackend) List(_ context.Context, what string, _ map[string]any) (any, error) {
@@ -110,8 +112,12 @@ func setupFakeBackend(t *testing.T) (*fakeBackend, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	globalStore, globalSchedules = store, nil
-	t.Cleanup(func() { globalStore, globalSchedules = oldStore, oldSchedules })
+	globalStore = store
+	t.Cleanup(func() { globalStore = oldStore })
+	if oldSchedules != nil {
+		globalSchedules = nil
+		t.Cleanup(func() { globalSchedules = oldSchedules })
+	}
 	return fake, base
 }
 
@@ -218,9 +224,13 @@ func TestBackendDeadlineReleasesVendorJob(t *testing.T) {
 	id := run["job_id"].(string)
 	waitStatus(t, id, "error")
 	deadline := time.Now().Add(5 * time.Second)
-	for fake.cancels() == 0 {
+	for {
+		_, st := callTool(t, handleStatus, map[string]any{"job_id": id})
+		if st["released"] == true && fake.cancels() == 1 {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("deadline did not release the vendor job")
+			t.Fatalf("deadline did not release the vendor job: %v", st)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

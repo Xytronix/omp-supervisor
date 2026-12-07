@@ -111,7 +111,7 @@ func (s *JobStore) stopRunning(j *Job, exitCode int, message string, replaceRepo
 	j.backendDelivered = true
 	j.mu.Unlock()
 	if backend {
-		go releaseBackendAfterStop(j)
+		go s.releaseBackendAfterStop(j)
 	}
 	log.Printf("job %s: %s", j.ID, message)
 	s.save(j)

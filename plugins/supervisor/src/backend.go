@@ -609,7 +609,7 @@ func cancelBackendJob(ctx context.Context, j *Job) (map[string]any, error) {
 	return map[string]any{"job_id": j.ID, "id": j.ID, "status": status, "canceled": wasRunning, "released": true, "backend": j.Backend}, nil
 }
 
-func releaseBackendAfterStop(j *Job) {
+func (s *JobStore) releaseBackendAfterStop(j *Job) {
 	b, err := backendForJob(j)
 	if err != nil {
 		log.Printf("job %s: release: %v", j.ID, err)
@@ -632,7 +632,7 @@ func releaseBackendAfterStop(j *Job) {
 	snap.Status = ""
 	j.applyBackendSnapshotLocked(snap)
 	j.mu.Unlock()
-	globalStore.save(j)
+	s.save(j)
 }
 
 func handleBackendInventory(ctx context.Context, machine, what string, args map[string]any) (*mcp.CallToolResult, error) {
