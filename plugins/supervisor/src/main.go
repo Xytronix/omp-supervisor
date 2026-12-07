@@ -2216,6 +2216,13 @@ func newHTTPMux(mcpHandler http.Handler) *http.ServeMux {
 }
 
 func main() {
+
+	if len(os.Args) > 1 && os.Args[1] == "factory-tunnel" {
+		os.Exit(runFactoryTunnelCommand(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "factory-computer" {
+		os.Exit(runFactoryComputerCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	homeDir := homeDir()
 	baseDir := os.Getenv("SUPERVISOR_DATA_DIR")
 	if baseDir == "" {
