@@ -212,10 +212,9 @@ func (s *ScheduleStore) reconcile() {
 			continue
 		}
 		target.mu.RLock()
-		status := target.Status
-		pid := target.PID
+		live := target.Status == "running" && target.aliveLocked()
 		target.mu.RUnlock()
-		if status == "running" && isProcessAlive(pid) {
+		if live {
 			continue
 		}
 		s.onJobTerminal(jobID)
@@ -293,7 +292,7 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 
 	target.mu.RLock()
 	targetStatus := target.Status
-	targetPID := target.PID
+	targetAlive := target.aliveLocked()
 	targetCWD := target.CWD
 
 	targetModel := target.ModelRequested
@@ -343,7 +342,7 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 	}
 	globalSchedules.add(sch)
 
-	if targetStatus != "running" || !isProcessAlive(targetPID) {
+	if targetStatus != "running" || !targetAlive {
 		globalSchedules.onJobTerminal(targetID)
 	}
 

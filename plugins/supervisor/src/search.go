@@ -722,6 +722,11 @@ func handleModels(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	if limit > 50 {
 		limit = 50
 	}
+	if b, alias, err := resolveBackend(getStringArg(args, "machine", "")); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	} else if b != nil {
+		return jsonToolResult(map[string]any{"machine": alias, "kind": b.Kind(), "models": b.Models()})
+	}
 	alias, target, err := modelsMachine(getStringArg(args, "machine", ""))
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -778,6 +783,13 @@ func handleSession(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallT
 	machine := getStringArg(args, "machine", "")
 	maxMessages := getIntArg(args, "max_messages", 20)
 	maxChars := getIntArg(args, "max_chars", 4000)
+	if machine != "" {
+		if b, _, err := resolveBackend(machine); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		} else if b != nil {
+			return handleBackendInventory(ctx, machine, "session", map[string]any{"session_id": id, "limit": float64(maxMessages)})
+		}
+	}
 	host, sum, msgs, err := readSessionAnywhere(ctx, id, machine, maxMessages, maxChars)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil

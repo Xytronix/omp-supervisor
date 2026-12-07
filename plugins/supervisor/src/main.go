@@ -181,10 +181,15 @@ type Job struct {
 
 	CaptureArchive *CaptureArchive `json:"capture_archive,omitempty"`
 
-	ContinuedFromJobID string `json:"continued_from_job_id,omitempty"`
-	ContinuedByJobID   string `json:"continued_by_job_id,omitempty"`
-
-	ackDurable bool `json:"-"`
+	ContinuedFromJobID string          `json:"continued_from_job_id,omitempty"`
+	ContinuedByJobID   string          `json:"continued_by_job_id,omitempty"`
+	Backend            string          `json:"backend,omitempty"`
+	BackendState       json.RawMessage `json:"backend_state,omitempty"`
+	BackendDetail      string          `json:"backend_detail,omitempty"`
+	BackendFields      map[string]any  `json:"backend_fields,omitempty"`
+	BackendUsage       *backendUsage   `json:"backend_usage,omitempty"`
+	BackendError       string          `json:"backend_error,omitempty"`
+	ackDurable         bool            `json:"-"`
 
 	archiveMu        sync.Mutex `json:"-"`
 	ackMu            sync.Mutex `json:"-"`
@@ -201,13 +206,14 @@ type Job struct {
 	deadlineMessage string `json:"-"`
 	recovered       bool   `json:"-"`
 
-	turnObserved       bool      `json:"-"`
-	turnBusy           bool      `json:"-"`
-	turnBusySince      time.Time `json:"-"`
-	lastTurnEndedAt    time.Time `json:"-"`
-	completionNotified bool
-
-	needsMetadataReplay bool `json:"-"`
+	turnObserved        bool      `json:"-"`
+	turnBusy            bool      `json:"-"`
+	turnBusySince       time.Time `json:"-"`
+	lastTurnEndedAt     time.Time `json:"-"`
+	completionNotified  bool
+	backendMu           sync.Mutex `json:"-"`
+	backendDelivered    bool       `json:"-"`
+	needsMetadataReplay bool       `json:"-"`
 }
 
 type JobStore struct {
@@ -296,7 +302,7 @@ func (s *JobStore) findRunningJobBySessionID(sessionID string) *Job {
 	defer s.mu.RUnlock()
 	for _, j := range s.jobs {
 		j.mu.RLock()
-		if j.SessionID == sessionID && j.Status == "running" && isProcessAlive(j.PID) {
+		if j.SessionID == sessionID && j.Status == "running" && j.aliveLocked() {
 			j.mu.RUnlock()
 			return j
 		}
@@ -451,7 +457,7 @@ func (s *JobStore) ensureRecoveredMetadata(j *Job) {
 func (s *JobStore) reconcileRecovered(j *Job) {
 
 	j.mu.Lock()
-	if !j.recovered || j.Status != "running" || j.cmd != nil || j.rpc != nil || isProcessAlive(j.PID) {
+	if !j.recovered || j.Status != "running" || j.cmd != nil || j.rpc != nil || j.aliveLocked() {
 		j.mu.Unlock()
 		return
 	}
@@ -462,6 +468,10 @@ func (s *JobStore) reconcileRecovered(j *Job) {
 	}
 	j.mu.Unlock()
 	s.save(j)
+}
+
+func (j *Job) aliveLocked() bool {
+	return j.Backend != "" || isProcessAlive(j.PID)
 }
 
 func generateJobID() string {
@@ -1145,7 +1155,8 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithBoolean("yolo", mcp.Description("Auto-approve all tool calls (default: false)")),
 		mcp.WithString("max_time", mcp.Description("Maximum duration from the job's start, 1s to 24h (e.g. 600s, 10m, 1h); extend changes it while the job runs")),
 		mcp.WithString("title", mcp.Description("Descriptive title for tracking")),
-		mcp.WithString("session_id", mcp.Description("Resume an existing OMP session by session ID")),
+		mcp.WithObject("options", mcp.Description("Agent backend machines only (machines lists their kind): vendor options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env (host env var names sent as session secrets), max_acu_limit, platform, structured_output_schema. model picks the vendor mode; machines{machine} lists modes and inventories.")),
+		mcp.WithString("session_id", mcp.Description("Resume an existing OMP session by session ID; on an agent backend machine, attach to that vendor session and send the prompt to it")),
 		mcp.WithString("resume", mcp.Description("Alias for session_id")),
 		mcp.WithBoolean("continue", mcp.Description("Continue the previous session in the working directory (-c)")),
 		mcp.WithBoolean("steerable", mcp.Description("Run the child in OMP RPC mode (omp --mode rpc) so it can be steered mid-run with steer/message (default: false = print mode)")),
@@ -1161,7 +1172,11 @@ func registerTools(s *server.MCPServer) {
 	s.AddTool(runTool, handleRun)
 
 	s.AddTool(mcp.NewTool("machines",
-		mcp.WithDescription("List launch targets: the Supervisor host and every administrator-configured remote alias, even without live sessions. Returns machine ids for run.machine, optional declared host metadata, default_cwd and supported launch/session capabilities. Configuration is not proof of reachability; this does not probe hosts. Use agents for registered sessions and running steerable jobs."),
+		mcp.WithDescription("List launch targets: the Supervisor host, every administrator-configured remote alias, and agent backends (cloud agents such as devin, capabilities.launch.transport = their kind), even without live sessions. Returns machine ids for run.machine, optional declared host metadata, default_cwd and supported launch/session capabilities. Configuration is not proof of reachability; this does not probe hosts. Use agents for registered sessions and running steerable jobs. With machine set to an agent backend: its modes and inventory kinds, or with inventory one inventory (e.g. sessions, playbooks, knowledge, secrets, snapshots, platform)."),
+		mcp.WithString("machine", mcp.Description("Agent backend machine to inspect")),
+		mcp.WithString("inventory", mcp.Description("Inventory kind to list for that backend")),
+		mcp.WithString("query", mcp.Description("Inventory: substring filter")),
+		mcp.WithNumber("limit", mcp.Description("Inventory: max rows (default 50)")),
 	), handleMachines)
 
 	statusTool := mcp.NewTool("status",
@@ -1384,6 +1399,7 @@ type jobSpec struct {
 	Tools []string
 
 	MaxCost string
+	Options map[string]any
 }
 
 func startJob(spec jobSpec) (*Job, error) {
@@ -1406,6 +1422,11 @@ func startJob(spec jobSpec) (*Job, error) {
 			return nil, err
 		}
 		spec.Machine = machine
+	}
+	if b, alias, err := resolveBackend(spec.Machine); err != nil {
+		return nil, err
+	} else if b != nil {
+		return startBackendJob(spec, alias, b)
 	}
 	remote, err := resolveRemoteMachine(spec.Machine)
 	if err != nil {
@@ -1822,6 +1843,7 @@ func handleRun(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolR
 		Continue:           getBoolArg(args, "continue", false),
 		Steerable:          getBoolArg(args, "steerable", false),
 		Fallback:           getStringArg(args, "fallback", ""),
+		Options:            args,
 		SecondaryParents:   secondary,
 	})
 	if err != nil {
@@ -1862,6 +1884,9 @@ func handleStatus(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	}
 	store.ensureRecoveredMetadata(job)
 	store.reconcileRecovered(job)
+	if job.Backend != "" {
+		return backendStatus(job)
+	}
 
 	job.refreshSessionMetadata()
 
@@ -1925,6 +1950,9 @@ func handleResult(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	store.reconcileRecovered(job)
 
 	maxChars := clampMaxChars(getIntArg(args, "max_chars", defaultMaxChars))
+	if job.Backend != "" {
+		return backendResult(ctx, job, maxChars)
+	}
 
 	job.refreshSessionMetadata()
 	report, truncated := job.getReport(maxChars)
@@ -2071,6 +2099,13 @@ func handleCancel(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	if !callerLinkedJob(args, job) {
 		return mcp.NewToolResultError("caller session is not a parent of this job"), nil
 	}
+	if job.Backend != "" {
+		resp, err := cancelBackendJob(ctx, job)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return jsonToolResult(resp)
+	}
 
 	job.mu.Lock()
 	if job.Status != "running" || !isProcessAlive(job.PID) {
@@ -2205,6 +2240,7 @@ func main() {
 		log.Fatalf("Failed to initialize schedule store: %v", err)
 	}
 	globalSchedules.reconcile()
+	globalStore.resumeBackendJobs()
 	globalCrons, err = newCronStore(baseDir)
 	if err != nil {
 		log.Fatalf("Failed to initialize cron store: %v", err)

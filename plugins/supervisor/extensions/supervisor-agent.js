@@ -1184,14 +1184,16 @@ function createRemoteTool(pi, tracker, identity) {
         offset: num("jobs: page offset; continue with the returned next_offset"),
         limit: num("events/jobs/list/models/sessions: max rows; session: max messages"),
         query: str("models: substring of provider, id or selector; list/sessions: substring match"),
-        machine: str("spawn/models/session: exact id from machines; omitted means the default launch target"),
+        machine: str("spawn/models/session/machines: exact id from machines; omitted means the default launch target"),
         cwd: str("spawn/schedule: working directory on the destination; sessions: working-directory substring"),
         model: str("spawn/schedule: model override, interpreted on the destination"),
         thinking: str("spawn/schedule: reasoning effort"),
         fallback: str("spawn/schedule: none (only the requested model; default for a concrete model), chain (destination fallback chains; default for roles), or comma-separated provider/model selectors allowed after the requested model"),
         maxTime: str("spawn/schedule: deadline such as 30m or 2h, default 6h; extend: new total limit from job start"),
         add: str("extend: time added to the current deadline, such as 2h"),
-        sessionId: str("spawn: destination session to resume; session: saved conversation to read"),
+        sessionId: str("spawn: destination session to resume (on an agent backend machine: the vendor session to message); session: saved conversation to read"),
+        options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "spawn on an agent backend machine (machines shows its kind, e.g. devin): vendor options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env, max_acu_limit, platform" })),
+        inventory: str("machines with machine set to an agent backend: list one inventory (sessions, playbooks, knowledge, secrets, snapshots, platform); without it, the backend's modes and inventory kinds"),
         wave: str("spawn: wave name; jobs spawned back to back with the same wave deliver their results together as one follow-up once the last settles"),
         parents: Type.Optional(Type.Array(Type.String(), { description: "spawn/link: root session ids to link into this job so they also receive its result and may steer/cancel; link adds them to an existing job (owner ack identity proves the caller)" })),
         secondaryParents: Type.Optional(Type.Array(Type.String(), { description: "spawn: alias of parents; secondary_parents arg on the Supervisor run" })),
@@ -1233,7 +1235,7 @@ function createRemoteTool(pi, tracker, identity) {
                 for (const [key, value] of pairs) if (value !== undefined && value !== "") args[key] = value;
                 return args;
             };
-            if (op === "machines") return call("machines", {}, params, signal);
+            if (op === "machines") return call("machines", pick([["machine", params.machine], ["inventory", params.inventory], ["query", params.query], ["limit", params.limit]]), params, signal);
             if (op === "models") return call("models", pick([["machine", params.machine], ["query", params.query], ["limit", params.limit]]), params, signal);
             if (op === "jobs") return call("jobs", pick([["limit", params.limit], ["offset", params.offset]]), params, signal);
             if (op === "sessions") return call("sessions", pick([["query", params.query], ["cwd", params.cwd], ["limit", params.limit]]), params, signal);
@@ -1255,7 +1257,7 @@ function createRemoteTool(pi, tracker, identity) {
                     ["prompt", task], ["steerable", true], ["max_time", params.maxTime ?? REMOTE_JOB_DEFAULT_MAX_TIME], ["title", name],
                     ["machine", params.machine], ["cwd", params.cwd], ["model", params.model], ["thinking", params.thinking], ["fallback", params.fallback], ["session_id", params.sessionId],
                     ["parent_session_id", parentSessionId], ["root_session_id", parentSessionId], ["parent_agent_id", ctx.agent?.id || "Main"], ["parent_tool_call_id", toolCallId],
-                    ["secondary_parents", params.parents ?? params.secondaryParents],
+                    ["secondary_parents", params.parents ?? params.secondaryParents], ["options", params.options],
                 ]);
                 const res = await callSupervisorTool(resolveEndpoint(), "run", args, { signal, timeoutMs: 60000 });
                 if (!res.ok) return fail(`Supervisor run failed: ${res.error}. Inspect the roster (op jobs) before retrying a spawn.`, { op });

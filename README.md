@@ -56,6 +56,29 @@ The hub runs jobs on other machines over ssh. On the hub:
 
 `target add` checks key-based `ssh` (BatchMode), finds `node` on the target (Node 18 or newer, Windows included), copies the bundled `omp-rpc-host.mjs` to `~/.omp/agent/` (`%USERPROFILE%\.omp\agent\` on Windows), adds or replaces the entry in `~/.omp/supervisor/machines.json` (or `SUPERVISOR_REMOTE_MACHINES_FILE`), and confirms the Supervisor lists it. The target needs omp installed (`~/.local/bin/omp`, `%LOCALAPPDATA%\omp\omp.exe`, or `OMP_BIN`). Spawn there with `remote` op `spawn` and `machine` set to the name.
 
+## Cloud agent backends (Devin)
+
+A machine can be a vendor's cloud agent instead of an omp host. Jobs keep the usual contract: `remote spawn` returns a `sub_` id, `status`, `events`, `result`, `steer`/`message` and `cancel` work on it, completion delivery and `max_time` apply. The Supervisor polls the vendor and writes its transcript to the job's events log.
+
+Devin (v3 API, `https://api.devin.ai`) is the first backend. Configure it with environment variables on the Supervisor host:
+
+- `DEVIN_API_KEY`: a service user key (`cog_...`) or personal API key. This is the documented credential.
+- `DEVIN_ORG_ID`: optional; looked up through `GET /v3/self` when unset.
+- `DEVIN_DEFAULT_MODE` (`lite`, `normal`, `fast`, ...), `DEVIN_MAX_ACU_LIMIT` (ACU cap per session), `DEVIN_POLL_INTERVAL` (default `15s`), `DEVIN_API_URL`: optional.
+- `DEVIN_SESSION_TOKEN` or `DEVIN_SESSION_TOKEN_FILE`: opt-in alternative for hosts that already hold a Devin CLI login token. It is sent as `devin-session-token$<token>`, an undocumented principal; prefer `DEVIN_API_KEY`. The file is re-read on every request so an external refresher can rotate it.
+
+With a credential set, `devin` appears in `machines` without configuration. To rename it, set defaults, or serve several organizations, add entries to `machines.json`; `options` may name other environment variables, never the secrets themselves:
+
+```json
+{"devin-team": {"kind": "devin", "description": "Devin, team org", "options": {"api_key_env": "DEVIN_TEAM_KEY", "default_mode": "lite", "max_acu_limit": 5}}}
+```
+
+`model` selects the Devin mode. `options` on spawn carries `repos`, `playbook_id`, `child_playbook_id`, `knowledge_ids`, `secret_ids` (stored Devin secrets), `secret_env` (names of Supervisor host variables sent once as sensitive session secrets), `attachment_urls`, `session_links`, `tags`, `max_acu_limit`, `platform` (VM platform or outpost pool), `resumable`, `memory_enabled` and `structured_output_schema`. `sessionId` on spawn messages an existing Devin session instead of creating one.
+
+Status maps Devin's state: `new`/`claimed`/`resuming` and `running` (working, waiting for approval) are `running`; waiting for the user or finished is `done`; `suspended` for inactivity is `done`, for quota or credit reasons `error`. `status` and `result` carry `status_detail`, `url`, `pull_requests` and `usage` (`{"unit":"acu","used":...,"limit":...}`); `result` adds attachments and structured output. Steering a `done` job sends a follow-up to the same session and the job runs again. `cancel` terminates the session and archives it; a job ended by its deadline is released the same way. Requests honour `Retry-After` on 429 and are spaced so polling never bursts; session creation is never retried after a server error, so a failure cannot start a second billed session.
+
+`remote` op `machines` with `machine` set to a backend lists its modes and inventories; add `inventory` for one of `sessions`, `session` (with `sessionId` through op `session`), `playbooks`, `knowledge`, `secrets` (metadata only), `snapshots`, `blueprints` or `platform`.
+
 ## Windows
 
 The hub, clients and spawn targets all run on Windows. The bootstrap uses `supervisor-windows-amd64.exe` or `supervisor-windows-arm64.exe` and starts it without a console window. For a Windows spawn target, enable the OpenSSH server and install Node.js and omp on it.
