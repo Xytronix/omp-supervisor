@@ -766,7 +766,10 @@ func handleModels(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	return toolJSON(out), nil
 }
 
-func handleSessions(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func handleSessions(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if err := checkMachineVisible(ctx, localMachineName()); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
 	args := request.GetArguments()
 	query := getStringArg(args, "query", "")
 	cwd := getStringArg(args, "cwd", "")
@@ -795,9 +798,15 @@ func handleSession(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallT
 		} else if b != nil {
 			return handleBackendInventory(ctx, machine, "session", map[string]any{"session_id": id, "limit": float64(maxMessages)})
 		}
+		if err := checkMachineVisible(ctx, machine); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 	}
 	host, sum, msgs, err := readSessionAnywhere(ctx, id, machine, maxMessages, maxChars)
 	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if err := checkMachineVisible(ctx, host); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	return toolJSON(map[string]any{

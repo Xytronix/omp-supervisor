@@ -280,6 +280,15 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	options := backendRunArgs(spec.Options, opts)
+	if allowed, known := backendSpawnOptions[b.Kind()]; known {
+		for _, key := range sortedKeys(spec.Options) {
+			if containsString(allowed, key) && !containsString(runArgumentNames, key) {
+				return nil, fmt.Errorf("machine %q: pass the %s spawn option inside options", alias, key)
+			}
+		}
+	}
 	thinking := strings.TrimSpace(spec.Thinking)
 	if thinking == "" {
 
@@ -297,7 +306,6 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	options := spec.Options
 	if len(grant.Tools) > 0 {
 		restrictor, ok := b.(backendToolRestrictor)
 		if !ok {
@@ -306,7 +314,7 @@ func startBackendJob(spec jobSpec, alias string, b agentBackend) (*Job, error) {
 		if spec.SessionID != "" {
 			return nil, fmt.Errorf("machine %q: a tools restriction applies when a %s session is created, not to a resumed one (tools: %s)", alias, b.Kind(), strings.Join(grant.Tools, ", "))
 		}
-		if options, err = restrictor.restrictTools(grant.Tools, spec.Options); err != nil {
+		if options, err = restrictor.restrictTools(grant.Tools, options); err != nil {
 			return nil, err
 		}
 	}
@@ -815,4 +823,23 @@ func handleBackendInventory(ctx context.Context, machine, what string, args map[
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	return jsonToolResult(map[string]any{"machine": alias, "kind": b.Kind(), "inventory": what, "items": items})
+}
+
+var runArgumentNames = []string{
+	"prompt", "source", "machine", "model", "thinking", "cwd", "yolo", "max_time", "title", "options", "session_id", "resume",
+	"continue", "steerable", "fallback", "parent_session_id", "root_session_id", "parent_agent_id", "notify_on_completion",
+	"parent_tool_call_id", "secondary_parents", "parents", "tools", "max_cost", "caller_model_policy",
+}
+
+func backendRunArgs(args, opts map[string]any) map[string]any {
+	out := make(map[string]any, len(runArgumentNames)+1)
+	for _, key := range runArgumentNames {
+		if value, ok := args[key]; ok && key != "options" {
+			out[key] = value
+		}
+	}
+	if opts != nil {
+		out["options"] = opts
+	}
+	return out
 }

@@ -29,6 +29,8 @@ const (
 type callerIdentity struct {
 	Name string
 	Note string
+
+	Removed bool
 }
 
 func (c callerIdentity) label() string {
@@ -280,7 +282,7 @@ func (p *accessPolicy) resolve(caller callerIdentity) callerIdentity {
 		return caller
 	}
 	if p.Callers[caller.Name] == nil {
-		return callerIdentity{Note: "caller " + caller.Name + " is no longer configured"}
+		return callerIdentity{Note: "caller " + caller.Name + " is no longer configured", Removed: true}
 	}
 	return caller
 }
@@ -508,7 +510,7 @@ func modelPatternMatch(pattern, model string, routes []string) bool {
 		}
 	}
 	if !strings.Contains(model, "/") {
-		if i := strings.LastIndex(pattern, "/"); i >= 0 && globMatch(pattern[i+1:], model) {
+		if i := strings.LastIndex(pattern, "/"); i >= 0 && !strings.ContainsAny(pattern[i+1:], "*?") && pattern[i+1:] == model {
 			return true
 		}
 	}
@@ -668,6 +670,9 @@ func authorizeLaunch(check launchCheck) (launchGrant, error) {
 		return launchGrant{}, err
 	}
 	caller := policy.resolve(check.Caller)
+	if caller.Removed {
+		return launchGrant{Caller: caller}, fmt.Errorf("%s: its stored launches are refused until it is configured again", caller.Note)
+	}
 	grant := launchGrant{Caller: caller}
 	if err := machineAccessError(policy, caller, check.Machine, check.Policy); err != nil {
 		return grant, err
@@ -715,11 +720,20 @@ func authorizeLaunch(check launchCheck) (launchGrant, error) {
 		}
 	}
 	for _, set := range sets {
+		concrete := concretePatterns(set.patterns)
+
+		for _, entry := range fallbacks {
+			if !modelMatchAny(concrete, entry, nil) {
+				return grant, fmt.Errorf("fallback model %s is outside %s: %s", entry, set.source, strings.Join(set.patterns, ", "))
+			}
+		}
 		if omp && isModelRoleSelector(selector) && roleMatchAny(set.patterns, selector) {
+			if len(fallbacks) > 0 {
+				grant.ModelRules = append(grant.ModelRules, modelRule{Source: set.source, Patterns: append(concrete, fallbacks...)})
+			}
 
 			continue
 		}
-		concrete := concretePatterns(set.patterns)
 		switch {
 		case known:
 			if !modelMatchAny(concrete, model, nil) {
@@ -729,11 +743,6 @@ func authorizeLaunch(check launchCheck) (launchGrant, error) {
 
 		default:
 			return grant, fmt.Errorf("model %s cannot be checked against %s: %s", describeUnknownModel(check, selector), set.source, strings.Join(set.patterns, ", "))
-		}
-		for _, entry := range fallbacks {
-			if !modelMatchAny(concrete, entry, nil) {
-				return grant, fmt.Errorf("fallback model %s is outside %s: %s", entry, set.source, strings.Join(set.patterns, ", "))
-			}
 		}
 		if omp {
 			grant.ModelRules = append(grant.ModelRules, modelRule{Source: set.source, Patterns: concrete})
@@ -748,7 +757,8 @@ func authorizeLaunch(check launchCheck) (launchGrant, error) {
 				if !modelMatchAny(cmp.Scope, model, cmp.Routes) {
 					return grant, fmt.Errorf("model %s is outside %s: %s", describeLaunchModel(selector, model), source, strings.Join(cmp.Scope, ", "))
 				}
-			case !omp:
+			case !omp && len(sets) > 0:
+
 				return grant, fmt.Errorf("model %s cannot be checked against %s", describeUnknownModel(check, selector), source)
 			}
 			for _, entry := range fallbacks {
@@ -778,7 +788,7 @@ func authorizeLaunch(check launchCheck) (launchGrant, error) {
 						reasons = append(reasons, fmt.Sprintf("effort %s is not allowed for %s (allowed: %s)", effort, id, strings.Join(efforts, "|")))
 					}
 				}
-			case !omp:
+			case !omp && len(sets) > 0:
 				reasons = append(reasons, fmt.Sprintf("%s cannot be checked against modelPolicy", describeUnknownModel(check, selector)))
 			}
 			for _, entry := range fallbacks {

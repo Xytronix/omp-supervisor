@@ -488,3 +488,35 @@ func TestCanonicalModelRunsThroughTheDestinationRoute(t *testing.T) {
 		t.Fatalf("the fallback entry kept its canonical id: %s", overlay)
 	}
 }
+
+func TestReviewFixesCloseBypasses(t *testing.T) {
+	setupFakeBackend(t)
+	backendSpawnOptions["fake"] = []string{"secret_env"}
+	t.Cleanup(func() { delete(backendSpawnOptions, "fake") })
+
+	writeMachines(t, `{"cloud": {"kind": "fake", "policy": {"options": []}}}`)
+	_, refused := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p", "secret_env": []any{"HOST_VAR"}})
+	if !strings.Contains(errText(refused), "pass the secret_env spawn option inside options") {
+		t.Fatalf("a top-level option skipped the option checks: %v", refused)
+	}
+
+	if modelPatternMatch("anthropic/*", "gpt-5", nil) || !modelPatternMatch("anthropic/claude-sonnet-5-5", "claude-sonnet-5-5", nil) {
+		t.Fatal("a slashless vendor id must match only a literal trailing id")
+	}
+
+	check := launchCheck{Machine: "control", Selector: "@task", Fallback: "openai/gpt-5", Policy: &machinePolicy{Models: []string{"@task", "anthropic/*"}}}
+	if _, err := authorizeLaunch(check); err == nil || !strings.Contains(err.Error(), "fallback model openai/gpt-5 is outside") {
+		t.Fatalf("a listed role carried an unlisted fallback: %v", err)
+	}
+
+	writeMachines(t, `{"cloud": {"kind": "fake"}}`)
+	_, ok := callTool(t, handleRun, map[string]any{"machine": "cloud", "prompt": "p", "caller_model_policy": map[string]any{"models": map[string]any{"fake/small": []any{}}}})
+	if errText(ok) != "" {
+		t.Fatalf("a vendor default without any administrator model rule was refused: %v", ok)
+	}
+
+	writePolicy(t, `{"callers": {"ops": {"token_sha256": ["{{ops}}"]}}}`)
+	if err := preflightLaunch(jobSpec{Machine: "cloud", Prompt: "p", Caller: callerIdentity{Name: "gone"}}); err == nil || !strings.Contains(err.Error(), "caller gone is no longer configured") {
+		t.Fatalf("a removed caller's stored launch ran: %v", err)
+	}
+}
