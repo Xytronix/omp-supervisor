@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 export function launchOptions(input, home = os.homedir()) {
     if (!input || typeof input !== "object" || Array.isArray(input))
         throw new Error("Launch configuration must be an object");
-    for (const key of ["cwd", "model", "thinking", "max_time", "session_id", "parent_session_id"]) {
+    for (const key of ["cwd", "model", "thinking", "max_time", "session_id", "parent_session_id", "tools", "max_cost"]) {
         if (input[key] !== undefined && (typeof input[key] !== "string" || input[key].includes("\0")))
             throw new Error(`Invalid ${key}`);
     }
@@ -30,6 +30,10 @@ export function launchOptions(input, home = os.homedir()) {
         args.push("--parent-session-id", input.parent_session_id);
     if (input.yolo === true)
         args.push("--auto-approve");
+    if (input.tools)
+        args.push(`--tools=${input.tools}`);
+    if (input.max_cost)
+        args.push(`--max-cost=${input.max_cost}`);
     if (cwd === path.resolve(home))
         args.push("--allow-home");
     const duration = input.max_time || "6h";

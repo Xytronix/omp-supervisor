@@ -9,6 +9,11 @@ test("model and cwd stay separate argv values, not shell syntax",()=>{
  const options=launchOptions({cwd:"/tmp/space ; project",model:"provider/model; echo nope",max_time:"30s"});
  expect(options.args).toContain("--model=provider/model; echo nope");expect(options.cwd).toBe("/tmp/space ; project");
 });
+test("cron tool allowlist and budget reach the remote omp argv",()=>{
+ const options=launchOptions({cwd:"/tmp",tools:"read,web_search",max_cost:"0.05"});
+ expect(options.args).toContain("--tools=read,web_search");expect(options.args).toContain("--max-cost=0.05");
+ expect(()=>launchOptions({tools:["read"]})).toThrow();
+});
 test("rejects malformed launch fields and unbounded runtimes",()=>{
  for(const input of [{model:[]},{cwd:"bad\0path"},{yolo:"true"},{max_time:"0s"},{max_time:"1000h"},{config:"retry.modelFallback=false"},{config:[]},{config:null}])expect(()=>launchOptions(input)).toThrow();
  expect(launchOptions({cwd:"/tmp",config:{retry:{modelFallback:false}}}).config).toEqual({retry:{modelFallback:false}});

@@ -40,7 +40,8 @@ function harness({ idle = true, deliveries = [], registerError = null, finish = 
     clearTimer: id => timers.delete(id),
   };
   const pi = {
-    on: (event, fn) => hooks.set(event, fn), getSessionName: () => "smoke", registerCommand() {},
+    on: (event, fn) => hooks.set(event, fn), getSessionName: () => "smoke", registerCommand() {}, registerTool() {},
+    typebox: { Type: new Proxy({}, { get: () => (...args) => ({ args }) }) },
     logger: { warn: (message, meta) => warnings.push({ message, meta }) },
     sendUserMessage: (text, options) => { injected.push({ text, options }); if (finish) end("reply:" + text); },
     sendMessage: (message, options) => { injected.push({ message, options }); if (finish) end("reply:" + message.details.message); },

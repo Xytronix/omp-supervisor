@@ -82,6 +82,22 @@ In every case, `/supervisor jobs` lists the jobs this session started, and `/sup
 
 The session stores only job ids, wave names and event cursors, so a resumed session keeps tracking its jobs and their waves.
 
+## Scheduled jobs: the `cron` tool
+
+The plugin also adds a `cron` tool and `/supervisor cron`. A cron is a prompt the Supervisor runs as an ordinary job on a schedule, so each run gets its own omp session, shows up in `jobs`, and can be read with `remote` op `result`. Crons live in the Supervisor's data directory, so they keep running after omp exits and resume after the Supervisor restarts.
+
+- Schedules: `every 2m`, `cron 0 9 * * 1-5` (or `@hourly`, `@daily`, `@weekly`), `at 2026-12-08T09:00:00Z`, `at 14:05`, `in 2h`; `tz` for wall-clock times.
+- Per run: `cwd`, `machine`, `model`, `thinking`, `fallback`, `maxTime` (default 30m), `tools` (allowlist), `maxCost` (USD).
+- An occurrence missed while the Supervisor was down runs once when it comes back (`missed: catch_up`, default) or is skipped (`missed: skip`). A cron never overlaps itself. Failed runs retry with backoff (`retries`, default 1).
+- Each run's final message goes to its `deliver` targets: `file` or `file:/abs/path`, `agent:self` (the session that created it), `agent:<agent id, session id or name>`, `webhook:<url>` (JSON POST, also the way to reach a chat bot), `email:<addresses>` (through an email MCP server set in `SUPERVISOR_EMAIL_MCP_URL`), or `{type: "mcp", url, tool, arguments}`. Failed deliveries retry. A run that answers exactly `[SILENT]` is kept in history but not delivered.
+- `list`, `get`, `history`, `update`, `pause`, `resume`, `run` (now) and `delete` manage crons; `history` shows every run with its job id, report and delivery results.
+
+```
+/supervisor cron add every 1h --to agent:self --to file --tools web_search --max-cost 0.10 -- Check for new releases of my dependencies and list anything that needs action.
+/supervisor cron list
+/supervisor cron history <id or name>
+```
+
 ## Running alongside a standalone client
 
 If `~/.omp/agent/extensions/supervisor-agent.js` exists (the standalone Supervisor client used by fork builds of omp), the plugin stays inactive and shows one warning, because both would register the session and deliver messages twice. Delete that file or uninstall the plugin.

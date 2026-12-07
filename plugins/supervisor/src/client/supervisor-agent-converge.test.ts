@@ -186,7 +186,7 @@ test("a native remote tool keeps the plugin tool and tracker off", async () => {
   const h = harness({ nativeRemote: true });
   try {
     await h.start();
-    expect(h.tools).toEqual([]);
+    expect(h.tools).toEqual(["cron"]);
     expect(h.entriesRead).toHaveLength(0);
     expect(h.widgets).toHaveLength(0);
     const status = await h.run("status");
@@ -201,7 +201,7 @@ test("without a native remote the plugin registers its own tool", async () => {
   const h = harness({ nativeRemote: false });
   try {
     await h.start();
-    expect(h.tools).toEqual(["remote"]);
+    expect(h.tools).toEqual(["cron", "remote"]);
     expect(await h.run("status")).toContain("remote tool: registered by this plugin");
   } finally { await h.stop(); }
 });

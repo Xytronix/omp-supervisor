@@ -178,6 +178,9 @@ func (s *ScheduleStore) markFired(sch *Schedule, childJobID string, err error) {
 }
 
 func (s *ScheduleStore) onJobTerminal(jobID string) {
+	if globalCrons != nil {
+		globalCrons.onJobTerminal(jobID)
+	}
 	for _, sch := range s.claimPending(jobID) {
 		child, err := startJob(sch.spec())
 		if err != nil {
