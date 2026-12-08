@@ -5,8 +5,10 @@ import { join } from "node:path";
 import supervisorAgent from "./supervisor-agent.extension.js";
 
 // `remote` spawn with `wave`: members of one wave in a session deliver together once the
-// last settles, in spawn order. Hook mode passes the wave to omp as deliveryGroup; external
-// and fallback mode hold the delivery in the plugin tracker.
+// last settles, in spawn order. Hook mode passes the wave to omp as deliveryGroup; external,
+// agent, job and fallback mode hold the delivery in the plugin tracker. Agent
+// (ctx.startAgent) and job (ctx.startAsyncJob) mode runs also cover the transcript, failures,
+// and a cancel versus the session ending.
 const originalFetch = globalThis.fetch;
 const envKeys = ["HOME", "USERPROFILE", "SUPERVISOR_URL", "SUPERVISOR_TOKEN", "SUPERVISOR_AGENT_FORCE", "SUPERVISOR_MACHINE", "SUPERVISOR_MCP_URL", "SUPERVISOR_BOOTSTRAP"];
 let oldEnv, home, homedirSpy;
@@ -30,8 +32,8 @@ const mcpText = (id, value) => Response.json({ jsonrpc: "2.0", id, result: { con
 const terminal = status => !["running", "queued", "pending", "starting"].includes(status);
 
 function harness(how, entries = []) {
-  const hooks = new Map(), timers = new Map(), sent = [], registered = [], completions = [];
-  const status = new Map(), reports = new Map();
+  const hooks = new Map(), timers = new Map(), sent = [], registered = [], completions = [], runs = [], replies = [], cancels = [];
+  const status = new Map(), reports = new Map(), events = new Map(), gates = new Map();
   let next = 0, tool;
   const ctx = {
     hasUI: true, cwd: "/test", isIdle: () => true,
@@ -47,6 +49,19 @@ function harness(how, entries = []) {
       registerExternal: spec => { registered.push(spec); return { id: `ext_${spec.execution.jobId}`, update() {}, complete: result => completions.push({ jobId: spec.execution.jobId, ...result }) }; },
     };
   }
+  // ctx.startAgent and ctx.startAsyncJob start the run at once; abort(true) ends the session, abort(false) cancels.
+  const startRun = run => {
+    const controller = new AbortController();
+    let shutdown = false;
+    const entry = { appended: [], abort: atShutdown => { shutdown = atShutdown; controller.abort(); } };
+    entry.result = run({
+      signal: controller.signal, isShutdown: () => shutdown, setActivity() {}, reportProgress: async () => {},
+      append: messages => entry.appended.push(...[messages].flat()),
+    }).then(text => ({ text }), error => ({ error: error.message }));
+    runs.push(entry);
+  };
+  if (how === "agent") ctx.startAgent = async (spec, run) => { registered.push(spec); startRun(run); return { id: `agt_${spec.name}`, jobId: `bg_${runs.length}`, close: async () => {} }; };
+  if (how === "job") ctx.startAsyncJob = (label, run, options) => { registered.push({ label, options }); startRun(run); return `bg_${runs.length}`; };
   const pi = {
     on: (event, fn) => hooks.set(event, fn), getSessionName: () => "smoke",
     registerCommand() {},
@@ -67,15 +82,17 @@ function harness(how, entries = []) {
       if (name === "run") {
         // The spawn title is the capitalized display name: "a" becomes "A".
         const jobId = `sub_${args.title.toLowerCase()}`;
-        status.set(jobId, "running");
+        if (!status.has(jobId)) status.set(jobId, "running");
         return mcpText(body.id, { job_id: jobId, machine: "box-a", status: "running" });
       }
       if (name === "events") {
-        const s = status.get(args.job_id);
-        return mcpText(body.id, { from_cursor: args.after, next_cursor: args.after, events: [], status: s, stream_closed: terminal(s), has_more: false });
+        await gates.get(args.job_id);
+        const s = status.get(args.job_id), list = events.get(args.job_id) ?? [];
+        return mcpText(body.id, { from_cursor: args.after, next_cursor: Math.max(args.after, list.length), events: list.slice(args.after).map(event => ({ event })), status: s, stream_closed: terminal(s), has_more: false });
       }
       if (name === "result") return mcpText(body.id, { status: status.get(args.job_id), machine: "box-a", report: reports.get(args.job_id) ?? `report of ${args.job_id}` });
       if (name === "cancel") {
+        cancels.push(args.job_id);
         status.set(args.job_id, "canceled");
         return mcpText(body.id, { job_id: args.job_id, status: "canceled" });
       }
@@ -87,6 +104,7 @@ function harness(how, entries = []) {
   const spawn = async (name, wave) => {
     const res = await tool.execute(`call_${name}`, { op: "spawn", message: `task ${name}`, name, ...(wave === undefined ? {} : { wave }) }, undefined, undefined, ctx);
     expect(res.isError).toBeUndefined();
+    replies.push(res.content[0].text);
     return `sub_${name}`;
   };
   const pump = async () => {
@@ -96,7 +114,7 @@ function harness(how, entries = []) {
     }
   };
   return {
-    sent, registered, completions, status, reports, entries, spawn, pump,
+    sent, registered, completions, status, reports, entries, spawn, pump, runs, replies, cancels, events, gates,
     finish: async (jobId, final = "done") => { status.set(jobId, final); await pump(); },
     cancel: jobId => tool.execute("call_cancel", { op: "cancel", to: jobId }, undefined, undefined, ctx),
     start: () => hooks.get("session_start")({}, ctx),
@@ -214,3 +232,64 @@ test("external mode passes the wave as deliveryGroup and still holds completions
     expect(h.sent).toHaveLength(0);
   } finally { await h.stop(); }
 });
+
+test("agent mode records the job's transcript, returns its report and fails a job that did not end done", async () => {
+  const h = harness("agent");
+  try {
+    await h.start();
+    h.status.set("sub_a", "done");
+    h.events.set("sub_a", [
+      { type: "message_end", message: { role: "user", content: "task a", timestamp: 1 } },
+      { type: "message_end", message: { role: "developer", content: "note", timestamp: 2 } },
+      { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "did a" }], provider: "p", model: "m", usage: { input: 3, output: 4 }, timestamp: 3 } },
+    ]);
+    await h.spawn("a");
+    expect(h.replies[0]).toContain("runs as subagent agt_A");
+    expect(h.registered[0]).toMatchObject({ name: "A", agent: "supervisor", recordOperatorMessages: false });
+    expect(await h.runs[0].result).toEqual({ text: expect.stringContaining("report of sub_a") });
+    expect(h.runs[0].appended.map(message => message.role)).toEqual(["user", "assistant"]);
+    expect(h.runs[0].appended[1].usage).toEqual({ input: 3, output: 4 });
+    h.status.set("sub_b", "error");
+    await h.spawn("b");
+    expect((await h.runs[1].result).error).toContain("report of sub_b");
+  } finally { await h.stop(); }
+});
+
+for (const how of ["agent", "job"]) {
+  test(`${how} mode leaves the remote job running when the session ends and cancels it on a cancel`, async () => {
+    const h = harness(how);
+    try {
+      await h.start();
+      await h.spawn("a");
+      await h.spawn("b");
+      h.runs[0].abort(true);
+      h.runs[1].abort(false);
+      expect((await h.runs[0].result).text).toContain("keeps running");
+      expect((await h.runs[1].result).text).toContain("canceled");
+      expect(h.cancels).toEqual(["sub_b"]);
+      // sub_a stays unsettled, so the next session follows it again.
+      expect(h.entries.filter(entry => entry.data.state === "settled").map(entry => entry.data.jobId)).toEqual(["sub_b"]);
+    } finally { await h.stop(); }
+  });
+
+  test(`${how} mode holds a wave member's result until the last member settles`, async () => {
+    const h = harness(how);
+    try {
+      await h.start();
+      const gate = Promise.withResolvers();
+      h.gates.set("sub_a", gate.promise);
+      h.status.set("sub_a", "done");
+      await h.spawn("a", "w1");
+      await h.spawn("b", "w1");
+      if (how === "job") expect(h.registered.map(entry => entry.options)).toEqual([{ intent: "Remote job A on box-a" }, { intent: "Remote job B on box-a" }]);
+      let released = false;
+      h.runs[0].result.then(() => { released = true; });
+      gate.resolve();
+      await h.pump();
+      expect(released).toBe(false);
+      h.runs[1].abort(false);
+      expect((await h.runs[0].result).text).toContain("report of sub_a");
+      expect((await h.runs[1].result).text).toContain("canceled");
+    } finally { await h.stop(); }
+  });
+}

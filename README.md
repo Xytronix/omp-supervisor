@@ -127,11 +127,12 @@ If your `omp` build already provides a native `remote` tool, the plugin leaves i
 
 Spawned jobs are tracked by the session that started them. The plugin selects the first available integration:
 
-- **`ctx.agents` (external-agent API):** Each job appears as a subagent in the roster and HUD. Its transcript opens in the transcript viewer, `wait` blocks on it, cancelling it cancels the remote job, and messages to `agent://<id>` steer or follow up on the job.
-- **`ctx.asyncJobs` (background job hook):** Each job appears in `wait` and the job list with a live progress line showing the current tool or last assistant line and observed model. Cancelling it cancels the remote job.
+- **`ctx.agents` (external-agent API of forked `omp` builds):** Each job appears as a subagent in the roster and HUD. Its transcript opens in the transcript viewer, `wait` blocks on it, cancelling it cancels the remote job, and messages to `agent://<id>` steer or follow up on the job.
+- **`ctx.startAgent` (`omp` 19.4.9 and later):** Each job appears as a subagent in the roster, Agent Hub, and HUD, with its transcript readable through `agent://<id>` and `history://<id>` and its tokens and cost counted from its messages. `wait` blocks on it, cancelling it cancels the remote job, and messages to `agent://<id>` while it runs steer the job. When the session ends, the job keeps running on the hub.
+- **`ctx.asyncJobs` (forked builds) or `ctx.startAsyncJob` (`omp` 19.4.9 and later):** Each job appears in `wait` and the job list with a live progress line showing the current tool or last assistant line and observed model. Cancelling it cancels the remote job; ending the session leaves it running.
 - **Any other `omp` build:** The plugin polls running jobs, displays progress in a widget, and delivers each result as a follow-up message that starts a new turn. Print-mode sessions may exit before a job finishes; fetch the output later with `remote` op `result`.
 
-The session stores only job IDs, wave names, and event cursors, so resuming a session restores job and wave tracking.
+The session stores only job IDs, wave names, and event cursors, so resuming a session restores job and wave tracking, including jobs that kept running while `omp` was closed.
 
 ### Steering, continuing, and deadlines
 
@@ -141,7 +142,7 @@ The session stores only job IDs, wave names, and event cursors, so resuming a se
 
 ### Waves and linked parents
 
-- **Waves:** Pass the same `wave` name on back-to-back `spawn` calls to group them. Results stay held until the last member of the wave settles, then arrive together in spawn order as one follow-up. Failed members deliver their errors with the rest; a cancelled member releases the wave. Spawning again with the same name after release starts a new wave.
+- **Waves:** Pass the same `wave` name on back-to-back `spawn` calls to group them. Results stay held until the last member of the wave settles, then arrive together in spawn order: as one follow-up, or, when jobs run as `ctx.startAgent` subagents or `ctx.startAsyncJob` jobs, as back-to-back job results (`wait` on a member blocks until the wave is released). Failed members deliver their errors with the rest; a cancelled member releases the wave. Spawning again with the same name after release starts a new wave.
 - **Linked parents:** Pass `parents` (an array of root session IDs) on `spawn`, or call `link` later with the owning parent identity, so other root sessions also observe the job and receive its result. Job-scoped calls carry the caller's session ID as proof: `steer`, `message`, `cancel`, and `extend` from a session outside the job's owning and linked parents are refused.
 
 ### Captures and events

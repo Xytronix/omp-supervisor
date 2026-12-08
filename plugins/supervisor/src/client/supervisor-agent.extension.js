@@ -69,7 +69,7 @@ function agentPromptSource(source) {
     return out;
 }
 
-const SUPERVISOR_PLUGIN_VERSION = "0.6.0";
+const SUPERVISOR_PLUGIN_VERSION = "0.7.0";
 const SUPERVISOR_RELEASE_REPO = "Xytronix/omp-supervisor";
 const DEFAULT_HUB_URL = "";
 const SUPERVISOR_PORT = Number.isSafeInteger(Number(process.env.SUPERVISOR_PORT)) && Number(process.env.SUPERVISOR_PORT) > 0 ? Number(process.env.SUPERVISOR_PORT) : 18200;
@@ -623,6 +623,7 @@ function compactMessage(message) {
     if (content.length === 0 && !errorMessage) return undefined;
     const out = { role: "assistant", content, stopReason: typeof message.stopReason === "string" ? message.stopReason : "stop", timestamp };
     for (const key of ["api", "provider", "model"]) if (typeof message[key] === "string") out[key] = message[key];
+    if (isRecord(message.usage)) out.usage = message.usage;
     if (errorMessage) out.errorMessage = errorMessage;
     return out;
 }
@@ -652,7 +653,7 @@ function createJobFeed(jobId) {
     const feed = {
         jobId, cursor: 0, generation: 0, base: 0, bytes: 0, chunks: [], cache: undefined, display: [], liveText: "", seq: 0,
         status: "running", streamClosed: false, hasMore: false, captureError: "", missing: "", noLog: false,
-        model: "", thinking: "", activity: "running", progress: "",
+        model: "", thinking: "", activity: "running", progress: "", messages: [],
     };
     const show = lines => {
         feed.display.push(...lines);
@@ -679,7 +680,7 @@ function createJobFeed(jobId) {
     const reset = () => {
         feed.generation++;
         feed.base += feed.bytes + 1;
-        Object.assign(feed, { bytes: 0, chunks: [], cache: undefined, display: [], liveText: "", model: "", thinking: "", activity: "running", progress: "" });
+        Object.assign(feed, { bytes: 0, chunks: [], cache: undefined, display: [], liveText: "", model: "", thinking: "", activity: "running", progress: "", messages: [] });
     };
     const project = event => {
         switch (event.type) {
@@ -711,6 +712,7 @@ function createJobFeed(jobId) {
                     const line = lastTextLine(contentText(message.content));
                     if (line) feed.progress = line;
                 }
+                if (message.role !== "developer") feed.messages.push(message);
                 append("message", { message }, message.timestamp);
                 show(messageDisplay(message));
                 break;
@@ -771,7 +773,7 @@ function createJobFeed(jobId) {
     return feed;
 }
 
-const MECHANISMS = { external: "external agent", hook: "async job hook", fallback: "fallback poller" };
+const MECHANISMS = { external: "external agent", agent: "extension agent", hook: "async job hook", job: "extension job", fallback: "fallback poller" };
 
 const completionStatus = status => (status === "done" ? "done" : /^cancel/.test(String(status)) ? "cancelled" : "failed");
 
@@ -786,7 +788,11 @@ function createJobTracker(pi) {
     const settled = new Set();
     const waves = new Map();
 
-    const mode = () => (typeof ctx?.agents?.registerExternal === "function" ? "external" : typeof ctx?.asyncJobs?.register === "function" ? "hook" : "fallback");
+    const mode = () => (typeof ctx?.agents?.registerExternal === "function" ? "external"
+        : typeof ctx?.startAgent === "function" ? "agent"
+        : typeof ctx?.asyncJobs?.register === "function" ? "hook"
+        : typeof ctx?.startAsyncJob === "function" ? "job"
+        : "fallback");
 
     const feedFor = jobId => {
         let feed = feeds.get(jobId);
@@ -824,7 +830,7 @@ function createJobTracker(pi) {
     };
 
     const stopTimerIfIdle = () => {
-        if (timer === undefined || [...jobs.values()].some(job => job.tracking !== "hook")) return;
+        if (timer === undefined || [...jobs.values()].some(job => job.tracking === "external" || job.tracking === "fallback")) return;
         ctx?.clearTimer?.(timer);
         timer = undefined;
     };
@@ -841,7 +847,7 @@ function createJobTracker(pi) {
     };
 
     const joinWave = job => {
-        if (!job.wave) return;
+        if (!job.wave || job.waveGroup) return;
         let group = waves.get(job.wave);
         if (!group) {
             group = { name: job.wave, members: [] };
@@ -861,6 +867,10 @@ function createJobTracker(pi) {
     };
 
     const emit = (job, delivery) => {
+        if (delivery?.release) {
+            delivery.release();
+            return undefined;
+        }
         if (delivery?.complete) {
             try {
                 job.handle.complete(delivery.complete);
@@ -934,23 +944,65 @@ function createJobTracker(pi) {
         return feed.drained() ? finalReport(job, feed.status, signal) : undefined;
     };
 
-    const runHookJob = job => async ({ signal, reportProgress }) => {
+    const release = async (job, status, signal) => {
+        if (!settle(job, status)) return;
+        const { promise, resolve } = Promise.withResolvers();
+        signal.addEventListener("abort", resolve, { once: true });
+        hand(job, { release: resolve });
+        await promise;
+    };
+
+    const abandon = async (job, isShutdown) => {
+        if (isShutdown?.()) return `Remote job ${jobLabel(job)} keeps running; this session ended.`;
+        await callSupervisorTool(resolveEndpoint(), "cancel", { job_id: job.jobId }, { timeoutMs: 15000 });
+        if (settle(job, "canceled")) hand(job, undefined);
+        return `Remote job ${jobLabel(job)} canceled.`;
+    };
+
+    const runHookJob = job => async ({ signal, isShutdown, reportProgress }) => {
         for (;;) {
-            if (signal.aborted) {
-                await callSupervisorTool(resolveEndpoint(), "cancel", { job_id: job.jobId }, { timeoutMs: 15000 });
-                settle(job, "canceled");
-                return `Remote job ${jobLabel(job)} canceled.`;
-            }
+            if (signal.aborted) return abandon(job, isShutdown);
             const outcome = await observe(job, signal);
             if (signal.aborted) continue;
             if (outcome) {
-                settle(job, outcome.status);
+                await release(job, outcome.status, signal);
                 if (outcome.failed) throw new Error(outcome.text);
                 return outcome.text;
             }
             try {
                 await reportProgress(progressLine(job));
             } catch { }
+            await abortableSleep(HOOK_POLL_MS, signal);
+        }
+    };
+
+    const runAgent = job => async ({ signal, isShutdown, append: record, setActivity }) => {
+        let recorded = 0;
+        let activity = "";
+        for (;;) {
+            if (signal.aborted) return abandon(job, isShutdown);
+            const outcome = await observe(job, signal);
+            const feed = feedFor(job.jobId);
+            if (feed.messages.length > recorded) {
+                const batch = feed.messages.slice(recorded);
+                recorded = feed.messages.length;
+                try {
+                    record(batch);
+                } catch { }
+            }
+            if (signal.aborted) continue;
+            if (outcome) {
+                await release(job, outcome.status, signal);
+                if (outcome.failed || completionStatus(outcome.status) !== "done") throw new Error(outcome.text);
+                return outcome.text;
+            }
+            const line = feed.progress || feed.activity;
+            if (line !== activity) {
+                activity = line;
+                try {
+                    setActivity(line);
+                } catch { }
+            }
             await abortableSleep(HOOK_POLL_MS, signal);
         }
     };
@@ -1017,6 +1069,36 @@ function createJobTracker(pi) {
         if (!res.ok) throw new Error(`Supervisor cancel failed: ${res.error}`);
     };
 
+    const pollJob = job => {
+        job.tracking = "fallback";
+        joinWave(job);
+        ensureTimer();
+        renderWidget();
+    };
+
+    const agentSpec = job => {
+        const spec = {
+            name: job.name || job.jobId,
+            agent: "supervisor",
+            description: `Remote job ${job.jobId}${job.machine ? ` on ${job.machine}` : ""}`,
+            recordOperatorMessages: false,
+            onMessage: async ({ from, text, operator }) => {
+                if (settled.has(job.jobId)) throw new Error(`Remote job ${jobLabel(job)} has ended; remote op steer with to ${job.jobId} continues its session.`);
+                await steerJob(job, operator ? text : `${from}: ${text}`, "steer");
+            },
+        };
+        if (job.model) spec.model = job.model;
+        return spec;
+    };
+
+    const startAgentJob = async job => {
+        try {
+            job.agentId = (await ctx.startAgent(agentSpec(job), runAgent(job))).id;
+        } catch {
+            pollJob(job);
+        }
+    };
+
     const follow = job => {
         if (!ctx || settled.has(job.jobId) || jobs.has(job.jobId)) return;
         known.set(job.jobId, job);
@@ -1043,19 +1125,25 @@ function createJobTracker(pi) {
                 ensureTimer();
                 return;
             } catch { }
-        } else if (how === "hook") {
+        } else if (how === "agent") {
+            job.tracking = "agent";
+            joinWave(job);
+            return startAgentJob(job);
+        } else if (how === "hook" || how === "job") {
             try {
                 const options = { intent: `Remote job ${job.name || job.jobId}${job.machine ? ` on ${job.machine}` : ""}` };
-                if (job.wave) options.deliveryGroup = job.wave;
-                ctx.asyncJobs.register(`remote ${jobLabel(job)}`, runHookJob(job), options);
-                job.tracking = "hook";
+                job.tracking = how;
+                if (how === "hook") {
+                    if (job.wave) options.deliveryGroup = job.wave;
+                    ctx.asyncJobs.register(`remote ${jobLabel(job)}`, runHookJob(job), options);
+                } else {
+                    joinWave(job);
+                    ctx.startAsyncJob(`remote ${jobLabel(job)}`, runHookJob(job), options);
+                }
                 return;
             } catch { }
         }
-        job.tracking = "fallback";
-        joinWave(job);
-        ensureTimer();
-        renderWidget();
+        pollJob(job);
     };
 
     const find = ref => {
@@ -1116,10 +1204,10 @@ function createJobTracker(pi) {
             waves.clear();
             ctx = undefined;
         },
-        adopt(job, execCtx) {
+        async adopt(job, execCtx) {
             ctx ??= execCtx;
             append("spawned", job);
-            follow(job);
+            await follow(job);
             return job;
         },
         markRead(jobId, status) {
@@ -1335,10 +1423,10 @@ function createRemoteTool(pi, tracker, identity) {
                 const model = receipt.model_resolved || receipt.model || params.model;
                 const thinking = receipt.thinking || params.thinking;
                 const wave = typeof params.wave === "string" ? params.wave.trim() : "";
-                const job = tracker.adopt({ jobId, name, machine, model, thinking, startedAt: Date.now(), ...(wave ? { wave } : {}) }, ctx);
-                const next = job.tracking === "external"
+                const job = await tracker.adopt({ jobId, name, machine, model, thinking, startedAt: Date.now(), ...(wave ? { wave } : {}) }, ctx);
+                const next = job.tracking === "external" || job.tracking === "agent"
                     ? `It runs as subagent ${job.agentId}: its result arrives on its own, so end your turn or call \`wait\` once nothing else is left.`
-                    : job.tracking === "hook"
+                    : job.tracking === "hook" || job.tracking === "job"
                         ? (ctx.hasUI ? "Its result arrives as a message on its own: end your turn once nothing else is left." : "Its result arrives as a message; once nothing else is left, call `wait` instead of polling.")
                         : "Its result arrives as a follow-up message when the job ends: end your turn once nothing else is left; do not poll status/result.";
                 const summary = `Spawned ${name} as ${jobId}${machine ? ` on ${machine}` : ""} (status ${receipt.status || "running"}${model ? `, model ${model}` : ""}).`;
