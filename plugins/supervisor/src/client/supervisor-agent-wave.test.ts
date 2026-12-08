@@ -32,8 +32,8 @@ const mcpText = (id, value) => Response.json({ jsonrpc: "2.0", id, result: { con
 const terminal = status => !["running", "queued", "pending", "starting"].includes(status);
 
 function harness(how, entries = []) {
-  const hooks = new Map(), timers = new Map(), sent = [], registered = [], completions = [], runs = [], replies = [], cancels = [];
-  const status = new Map(), reports = new Map(), events = new Map(), gates = new Map();
+  const hooks = new Map(), timers = new Map(), sent = [], registered = [], completions = [], runs = [], replies = [], cancels = [], steers = [];
+  const status = new Map(), reports = new Map(), events = new Map(), gates = new Map(), continuations = new Map();
   let next = 0, tool;
   const ctx = {
     hasUI: true, cwd: "/test", isIdle: () => true,
@@ -91,6 +91,11 @@ function harness(how, entries = []) {
         return mcpText(body.id, { from_cursor: args.after, next_cursor: Math.max(args.after, list.length), events: list.slice(args.after).map(event => ({ event })), status: s, stream_closed: terminal(s), has_more: false });
       }
       if (name === "result") return mcpText(body.id, { status: status.get(args.job_id), machine: "box-a", report: reports.get(args.job_id) ?? `report of ${args.job_id}` });
+      if (name === "message" || name === "steer") {
+        steers.push({ name, ...args });
+        const next = continuations.get(args.job_id);
+        return mcpText(body.id, next ? { job_id: next, continued: true, continued_job_id: args.job_id } : { job_id: args.job_id });
+      }
       if (name === "cancel") {
         cancels.push(args.job_id);
         status.set(args.job_id, "canceled");
@@ -114,7 +119,7 @@ function harness(how, entries = []) {
     }
   };
   return {
-    sent, registered, completions, status, reports, entries, spawn, pump, runs, replies, cancels, events, gates,
+    sent, registered, completions, status, reports, entries, spawn, pump, runs, replies, cancels, events, gates, steers, continuations, startRun,
     finish: async (jobId, final = "done") => { status.set(jobId, final); await pump(); },
     cancel: jobId => tool.execute("call_cancel", { op: "cancel", to: jobId }, undefined, undefined, ctx),
     start: () => hooks.get("session_start")({}, ctx),
@@ -293,3 +298,36 @@ for (const how of ["agent", "job"]) {
     } finally { await h.stop(); }
   });
 }
+
+test("agent mode continues an ended job on a follow-up and tracks each continuation in the same agent", async () => {
+  const h = harness("agent");
+  try {
+    await h.start();
+    h.status.set("sub_a", "done");
+    await h.spawn("a");
+    expect((await h.runs[0].result).text).toContain("report of sub_a");
+    const spec = h.registered[0];
+    // The Supervisor resumes the ended job as sub_a2; the follow-up turn tracks and records it.
+    h.continuations.set("sub_a", "sub_a2");
+    h.status.set("sub_a2", "done");
+    h.events.set("sub_a2", [{ type: "message_end", message: { role: "user", content: "more", timestamp: 4 } }]);
+    h.startRun(turn => spec.onFollowUp({ from: "user", text: "more", operator: true }, turn));
+    expect((await h.runs[1].result).text).toContain("report of sub_a2");
+    expect(h.runs[1].appended.map(message => message.content)).toEqual([[{ type: "text", text: "more" }]]);
+    expect(h.entries.filter(entry => entry.data.jobId === "sub_a2").map(entry => entry.data.state)).toEqual(["spawned", "settled"]);
+    // The next follow-up continues the chain's tail, and mid-turn messages reach the running continuation.
+    h.continuations.set("sub_a2", "sub_a3");
+    h.status.set("sub_a3", "running");
+    h.startRun(turn => spec.onFollowUp({ from: "Main", text: "again" }, turn));
+    await h.pump();
+    await spec.onMessage({ from: "Main", text: "hi" });
+    h.runs[2].abort(false);
+    expect((await h.runs[2].result).text).toContain("canceled");
+    expect(h.steers.map(({ name, job_id, text, mode }) => [name, job_id, text, mode])).toEqual([
+      ["message", "sub_a", "more", "follow_up"],
+      ["message", "sub_a2", "Main: again", "follow_up"],
+      ["steer", "sub_a3", "Main: hi", "steer"],
+    ]);
+    expect(h.cancels).toEqual(["sub_a3"]);
+  } finally { await h.stop(); }
+});

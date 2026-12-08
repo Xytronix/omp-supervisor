@@ -69,7 +69,7 @@ function agentPromptSource(source) {
     return out;
 }
 
-const SUPERVISOR_PLUGIN_VERSION = "0.7.0";
+const SUPERVISOR_PLUGIN_VERSION = "0.7.1";
 const SUPERVISOR_RELEASE_REPO = "Xytronix/omp-supervisor";
 const DEFAULT_HUB_URL = "";
 const SUPERVISOR_PORT = Number.isSafeInteger(Number(process.env.SUPERVISOR_PORT)) && Number(process.env.SUPERVISOR_PORT) > 0 ? Number(process.env.SUPERVISOR_PORT) : 18200;
@@ -1062,6 +1062,7 @@ function createJobTracker(pi) {
         if (sessionId) args.sender_session_id = sessionId;
         const res = await callSupervisorTool(resolveEndpoint(), tool, args, { timeoutMs: 30000 });
         if (!res.ok) throw new Error(`Supervisor ${tool} failed: ${res.error}`);
+        return parseRecord(res.text) ?? {};
     };
 
     const cancelJob = async job => {
@@ -1076,18 +1077,30 @@ function createJobTracker(pi) {
         renderWidget();
     };
 
-    const agentSpec = job => {
+    const agentSpec = first => {
+        let job = first;
+        const relay = ({ from, text, operator }) => (operator ? text : `${from}: ${text}`);
         const spec = {
-            name: job.name || job.jobId,
+            name: first.name || first.jobId,
             agent: "supervisor",
-            description: `Remote job ${job.jobId}${job.machine ? ` on ${job.machine}` : ""}`,
+            description: `Remote job ${first.jobId}${first.machine ? ` on ${first.machine}` : ""}`,
             recordOperatorMessages: false,
-            onMessage: async ({ from, text, operator }) => {
-                if (settled.has(job.jobId)) throw new Error(`Remote job ${jobLabel(job)} has ended; remote op steer with to ${job.jobId} continues its session.`);
-                await steerJob(job, operator ? text : `${from}: ${text}`, "steer");
+            onMessage: async message => {
+                if (settled.has(job.jobId)) throw new Error(`Remote job ${jobLabel(job)} has ended; message it again once this turn ends to continue its session.`);
+                await steerJob(job, relay(message), "steer");
+            },
+            onFollowUp: async (message, turn) => {
+                const receipt = await steerJob(job, relay(message), "follow_up");
+                const nextId = typeof receipt.job_id === "string" ? receipt.job_id : "";
+                if (!nextId.startsWith("sub_") || nextId === job.jobId) throw new Error(`The Supervisor did not continue ${jobLabel(job)}: ${JSON.stringify(receipt)}`);
+                job = { jobId: nextId, name: first.name, machine: first.machine, model: first.model, thinking: first.thinking, startedAt: Date.now(), agentId: first.agentId, tracking: "agent" };
+                known.set(job.jobId, job);
+                jobs.set(job.jobId, job);
+                append("spawned", job);
+                return runAgent(job)(turn);
             },
         };
-        if (job.model) spec.model = job.model;
+        if (first.model) spec.model = first.model;
         return spec;
     };
 
