@@ -42,6 +42,9 @@ type rpcChild struct {
 	lastSend     time.Time
 
 	promptResultSeen bool
+
+	quotaResetAt  time.Time
+	providerError bool
 }
 
 type rpcContent struct {
@@ -136,10 +139,12 @@ type rpcFrame struct {
 	From   json.RawMessage `json:"from"`
 	Reason json.RawMessage `json:"reason"`
 
-	Attempt      int     `json:"attempt"`
-	MaxAttempts  int     `json:"maxAttempts"`
-	DelayMs      float64 `json:"delayMs"`
-	ErrorMessage string  `json:"errorMessage"`
+	Attempt        int      `json:"attempt"`
+	MaxAttempts    int      `json:"maxAttempts"`
+	DelayMs        float64  `json:"delayMs"`
+	ErrorMessage   string   `json:"errorMessage"`
+	FinalError     string   `json:"finalError"`
+	QuotaResetAtMs *float64 `json:"quotaResetAtMs"`
 }
 
 type rpcEnvelope struct {
@@ -204,11 +209,17 @@ type rpcRetryFallback struct {
 }
 
 type retryState struct {
-	Attempt      int    `json:"attempt"`
-	MaxAttempts  int    `json:"maxAttempts"`
-	DelayMs      int64  `json:"delayMs"`
-	StartedAtMs  int64  `json:"startedAtMs"`
-	ErrorMessage string `json:"errorMessage"`
+	Attempt         int    `json:"attempt"`
+	MaxAttempts     int    `json:"maxAttempts"`
+	DelayMs         int64  `json:"delayMs"`
+	StartedAtMs     int64  `json:"startedAtMs"`
+	ErrorMessage    string `json:"errorMessage"`
+	QuotaResetAtMs  int64  `json:"quotaResetAtMs,omitempty"`
+	RecoveryAttempt int    `json:"recoveryAttempt,omitempty"`
+}
+
+func (r *retryState) recovery() bool {
+	return r != nil && r.RecoveryAttempt > 0
 }
 
 func (r *retryState) until() time.Time {
@@ -440,7 +451,7 @@ func (c *rpcChild) sinceActivity() time.Duration {
 	last := c.lastActivity
 	c.mu.Unlock()
 	c.job.mu.RLock()
-	if r := c.job.retry; r != nil {
+	if r := c.job.Retry; r != nil {
 		if end := r.until(); end.After(last) {
 			last = end
 		}
@@ -455,7 +466,7 @@ func (c *rpcChild) sinceActivity() time.Duration {
 func (c *rpcChild) retryWaiting() bool {
 	c.job.mu.RLock()
 	defer c.job.mu.RUnlock()
-	return c.job.retry != nil && time.Now().Before(c.job.retry.until())
+	return c.job.Retry != nil && time.Now().Before(c.job.Retry.until())
 }
 
 func (c *rpcChild) sinceLastSend() time.Duration {
@@ -534,10 +545,12 @@ func (c *rpcChild) readLoop(stdout io.ReadCloser) {
 		}
 		c.close()
 	}
-	if c.job.captureDone != nil {
 
-		close(c.job.captureDone)
+	c.job.mu.Lock()
+	if !c.job.quotaPausedLocked() {
+		c.job.finishCaptureLocked()
 	}
+	c.job.mu.Unlock()
 
 	c.mu.Lock()
 	for id, ch := range c.pending {
@@ -606,15 +619,24 @@ func (c *rpcChild) handleFrame(frame rpcFrame) {
 		c.touch()
 	}
 
+	persistRetry := false
 	switch frame.Type {
 	case "auto_retry_start":
+		var resetMs int64
+		if reset := frameQuotaResetAt(frame, time.Now()); !reset.IsZero() {
+			resetMs = reset.UnixMilli()
+		}
 		c.job.mu.Lock()
-		c.job.retry = &retryState{
-			Attempt:      frame.Attempt,
-			MaxAttempts:  frame.MaxAttempts,
-			DelayMs:      int64(frame.DelayMs),
-			StartedAtMs:  time.Now().UnixMilli(),
-			ErrorMessage: retryErrorMessage(frame.ErrorMessage),
+		if !c.job.Retry.recovery() {
+			c.job.Retry = &retryState{
+				Attempt:        frame.Attempt,
+				MaxAttempts:    frame.MaxAttempts,
+				DelayMs:        int64(frame.DelayMs),
+				StartedAtMs:    time.Now().UnixMilli(),
+				ErrorMessage:   retryErrorMessage(frame.ErrorMessage),
+				QuotaResetAtMs: resetMs,
+			}
+			persistRetry = true
 		}
 		c.job.mu.Unlock()
 	case "auto_retry_end", "agent_start", "turn_start", "turn_end", "agent_end",
@@ -623,8 +645,14 @@ func (c *rpcChild) handleFrame(frame rpcFrame) {
 		"retry_fallback_applied", "retry_fallback_succeeded",
 		"model_changed", "prompt_result":
 		c.job.mu.Lock()
-		c.job.retry = nil
+		if c.job.Retry != nil && !c.job.Retry.recovery() {
+			c.job.Retry = nil
+			persistRetry = true
+		}
 		c.job.mu.Unlock()
+	}
+	if persistRetry && c.store != nil {
+		c.store.save(c.job)
 	}
 	switch frame.Type {
 	case "ready":
@@ -665,7 +693,16 @@ func (c *rpcChild) handleFrame(frame rpcFrame) {
 			c.noteOutcome(message)
 		}
 		c.noteReport(assistantTextFromMessage(frame.Message))
+	case "auto_retry_end":
+
+		reset := frameQuotaResetAt(frame, time.Now())
+		c.mu.Lock()
+		c.quotaResetAt = reset
+		c.mu.Unlock()
 	case "agent_start":
+		c.mu.Lock()
+		c.quotaResetAt = time.Time{}
+		c.mu.Unlock()
 		c.noteTurn(true)
 	case "agent_end":
 		if frame.MessageCount > len(frame.Messages) {
@@ -902,6 +939,7 @@ func (c *rpcChild) noteOutcome(message rpcMessage) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.terminalError = ""
+	c.providerError = message.StopReason == "error"
 	if message.StopReason == "error" || message.StopReason == "aborted" {
 		c.terminalError = sanitizeSecretString(message.ErrorMessage)
 		if c.terminalError == "" {
@@ -913,22 +951,35 @@ func (c *rpcChild) noteOutcome(message rpcMessage) {
 func (c *rpcChild) forceFinish() {
 	c.mu.Lock()
 	terminalError := c.terminalError
+	quotaReset := c.quotaResetAt
+	if !c.providerError {
+
+		quotaReset = time.Time{}
+	}
 	c.mu.Unlock()
+	paused := false
 	c.job.mu.Lock()
 	if c.job.Status == "running" {
-		c.job.Status = "done"
-		c.job.ExitCode = 0
-		if terminalError != "" {
-			c.job.Status = "error"
-			c.job.ExitCode = 1
-			c.job.Report = terminalError
-		}
-		if c.job.EndTime.IsZero() {
-			c.job.EndTime = time.Now()
+
+		paused = c.job.pauseForQuotaLocked(quotaReset, terminalError, time.Now())
+		if !paused {
+			c.job.Status = "done"
+			c.job.ExitCode = 0
+			if terminalError != "" {
+				c.job.Status = "error"
+				c.job.ExitCode = 1
+				c.job.Report = terminalError
+			}
+			if c.job.EndTime.IsZero() {
+				c.job.EndTime = time.Now()
+			}
 		}
 	}
 	c.job.mu.Unlock()
-	if c.store != nil {
+
+	if paused {
+		log.Printf("job %s: provider quota exhausted; worker released until the reset at %s", c.job.ID, quotaReset.UTC().Format(time.RFC3339))
+	} else if c.store != nil {
 		c.store.save(c.job)
 	}
 	c.close()
@@ -1302,17 +1353,26 @@ func steerJob(jobID, mode, text string, source *PromptSource, caller callerIdent
 	job.mu.RLock()
 	status := job.Status
 	steerable := job.Steerable
-	pid := job.PID
+	alive := job.aliveLocked()
+	paused := job.quotaPausedLocked()
+	var resumeAt time.Time
+	if paused {
+		resumeAt = time.UnixMilli(job.Retry.QuotaResetAtMs)
+	}
 	sessionID := job.SessionID
 	child := job.rpc
 	job.mu.RUnlock()
 
-	if status == "running" && !isProcessAlive(pid) {
+	if status == "running" && !alive {
 		status = "error"
 	}
 	if status != "running" {
 
 		return continueFinishedJob(jobID, mode, text, source, caller)
+	}
+	if paused {
+
+		return nil, fmt.Errorf("job %s is paused until %s waiting for its provider quota to reset and continues automatically then; cancel it first to send this message to a fresh continuation instead", jobID, resumeAt.UTC().Format(time.RFC3339))
 	}
 	if child == nil || child.isClosed() {
 		if !steerable {

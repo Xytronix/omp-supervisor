@@ -69,7 +69,7 @@ function agentPromptSource(source) {
     return out;
 }
 
-const SUPERVISOR_PLUGIN_VERSION = "0.8.0";
+const SUPERVISOR_PLUGIN_VERSION = "0.9.0";
 const SUPERVISOR_RELEASE_REPO = "Xytronix/omp-supervisor";
 const DEFAULT_HUB_URL = "";
 const SUPERVISOR_PORT = Number.isSafeInteger(Number(process.env.SUPERVISOR_PORT)) && Number(process.env.SUPERVISOR_PORT) > 0 ? Number(process.env.SUPERVISOR_PORT) : 18200;
@@ -737,6 +737,8 @@ function createJobFeed(jobId) {
             feed.cursor = page.next_cursor;
             if (typeof page.status === "string") feed.status = page.status;
             feed.retry = page.retry_state;
+            feed.quotaRecoveries = page.quota_recoveries;
+            feed.deadline = page.deadline;
             feed.streamClosed = page.stream_closed === true;
             feed.hasMore = page.has_more === true;
             feed.captureError = typeof page.capture_error === "string" ? page.capture_error : "";
@@ -917,15 +919,29 @@ function createJobTracker(pi) {
         const until = retry?.startedAtMs + retry?.delayMs;
         if (feed.status !== "running" || !(new Date(until).getTime() > Date.now())) {
             job.retryUntil = undefined;
+            const count = feed.quotaRecoveries;
+            if (feed.status === "running" && (count === 1 || count === 2) && count > (job.quotaRecoveries ?? 0)) {
+                const label = oneLine(jobLabel(job)).replaceAll("<", "&lt;");
+                const content = `${label}: resumed after quota pause (${count}/2).`;
+                pi.sendMessage({ customType: "worker-retry", content, display: true }, { deliverAs: "followUp", triggerTurn: true });
+                job.quotaRecoveries = count;
+            }
             return;
         }
-        if (job.retryUntil === until) return;
-        const limited = /\b429\b|rate[_ -]?limit|usage limit|quota/i.test(retry.errorMessage);
+        if (job.retryUntil === until && job.retryDeadline === feed.deadline) return;
+        const recovery = retry.recoveryAttempt === 1 || retry.recoveryAttempt === 2;
+        const limited = recovery || /\b429\b|rate[_ -]?limit|usage limit|quota/i.test(retry.errorMessage);
         if (!limited && retry.delayMs < 60000) return;
         const label = oneLine([jobLabel(job), job.machine, feed.model || job.model].filter(Boolean).join(" · ")).replaceAll("<", "&lt;");
-        const content = `${label}: ${limited ? "rate limited" : "retrying"}. Next attempt ${new Date(until).toISOString()}. Wait, extend or cancel the job.`;
+        const reason = recovery ? `paused for quota recovery (${retry.recoveryAttempt}/2)` : limited ? "rate limited" : "retrying";
+        const deadline = Date.parse(feed.deadline);
+        const timing = until >= deadline
+            ? `The deadline ${new Date(deadline).toISOString()} expires before retry at ${new Date(until).toISOString()}. Extend explicitly or let it expire.`
+            : `Next attempt ${new Date(until).toISOString()}. Wait, extend or cancel the job.`;
+        const content = `${label}: ${reason}. ${timing}`;
         pi.sendMessage({ customType: "worker-retry", content, display: true }, { deliverAs: "followUp", triggerTurn: true });
         job.retryUntil = until;
+        job.retryDeadline = feed.deadline;
     };
 
     const observe = async (job, signal) => {
@@ -946,6 +962,8 @@ function createJobTracker(pi) {
             if (state.payload) {
                 feed.status = state.payload.status || feed.status;
                 feed.retry = state.payload.retry_state;
+                feed.quotaRecoveries = state.payload.quota_recoveries;
+                feed.deadline = state.payload.deadline;
                 reportWait(job, feed);
                 if (typeof state.payload.last_tool === "string" && state.payload.last_tool) feed.progress = `tool ${state.payload.last_tool}`;
                 if (isTerminalStatus(state.payload.status)) return finalReport(job, state.payload.status, signal);
@@ -1327,7 +1345,7 @@ const REMOTE_DESCRIPTION = [
     "- Spawn a wave's jobs back to back with the same `wave` name; their results then arrive as one follow-up.",
     "- `status` / `result` / `events`: `to` is the exact `sub_` id; `events` takes `after` and `limit`. `cancel`: `to` kills a running job; `scheduleId` instead drops a queued follow-up.",
     "- `extend`: `to` + exactly one of `maxTime` (new total limit from job start, e.g. 6h) or `add` (added to the current deadline, e.g. 2h); raises or lowers a running job's time limit.",
-    "- `steer` / `message`: `to` + `message` into a RUNNING job; `mode` steer (default) interrupts, aside lands without aborting, follow_up waits for the turn. `schedule`: `to` + `message` queue a prompt that starts once `to` is terminal.",
+    "- `steer` / `message`: `to` + `message` into a RUNNING job; `mode` steer (default) interrupts, aside lands without aborting, follow_up waits for the turn. `schedule`: queue a prompt after a job finishes; canceling the job drops queued follow-ups.",
     "- `jobs`: every retained job, newest first; `limit`, `offset` (continue from `next_offset`). Listing never adopts a job.",
     "- `list`: registered agent sessions (`machineFilter`, `query`, `limit`, `includeGrok`). `agent`: `to` agent id, `includeQueue`, `includeHistory`. `prompt`: `to` agent id + `message`, `mode` (default aside), `waitFor` none|delivered|ack, `waitSeconds`.",
     "- `sessions`: search saved conversations (`query`, `cwd`, `limit`); `session`: `sessionId` reads one (`machine`, `limit`).",
@@ -1335,7 +1353,7 @@ const REMOTE_DESCRIPTION = [
     "- Use the exact returned host alias and `sub_`/`agt_` ids; never assume `local` or that an agent id is a `spawn.machine`.",
     "- `steer`/`message` reach a RUNNING `sub_` job; `prompt` reaches an `agt_` agent. Mixing them fails.",
     "- A spawn receipt is not completion; results auto-deliver. NEVER poll `status`/`result`: the spawn receipt says whether to end your turn or call `wait`.",
-    "- Steering a finished job fails: `status` first, or `schedule` a follow-up. Destination `cwd`/`model` resolve on the destination.",
+    "- Steering a finished OMP job continues its saved session as a new job. Quota recovery can resume a paused job twice within its deadline and cost limit.",
 ].join("\n");
 
 function createRemoteTool(pi, tracker, identity) {

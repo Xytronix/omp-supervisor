@@ -223,7 +223,11 @@ type Job struct {
 	lastTurnEndedAt    time.Time `json:"-"`
 	completionNotified bool
 
-	retry *retryState `json:"-"`
+	Retry *retryState `json:"retry_state,omitempty"`
+
+	QuotaRecoveries int `json:"quota_recoveries,omitempty"`
+
+	quotaTimer *time.Timer `json:"-"`
 
 	backendMu        sync.Mutex `json:"-"`
 	backendDelivered bool       `json:"-"`
@@ -449,6 +453,7 @@ func (s *JobStore) loadAll() {
 		}
 		j.ackDurable = j.CaptureAcknowledged && j.CaptureAck != nil
 		j.recovered = true
+		s.restoreQuotaWait(&j)
 		s.reconcileRecovered(&j)
 		s.jobs[j.ID] = &j
 
@@ -486,7 +491,7 @@ func (s *JobStore) reconcileRecovered(j *Job) {
 }
 
 func (j *Job) aliveLocked() bool {
-	return j.Backend != "" || isProcessAlive(j.PID)
+	return j.Backend != "" || isProcessAlive(j.PID) || j.quotaPausedLocked()
 }
 
 func generateJobID() string {
@@ -1175,6 +1180,7 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("title", mcp.Description("Descriptive title for tracking")),
 		mcp.WithObject("options", mcp.Description("Agent backend machines only (machines lists their kind): vendor options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env (host env var names sent as session secrets), max_acu_limit, platform, structured_output_schema. model picks the vendor mode; machines{machine} lists modes and inventories.")),
 		mcp.WithString("session_id", mcp.Description("Resume an existing OMP session by session ID; on an agent backend machine, attach to that vendor session and send the prompt to it")),
+		mcp.WithString("resume_job_id", mcp.Description("Runtime-owned: continue this exact finished OMP job with its original workspace, requested model, fallback and limits. Requires matching session_id, machine and parent.")),
 		mcp.WithString("resume", mcp.Description("Alias for session_id")),
 		mcp.WithBoolean("continue", mcp.Description("Continue the previous session in the working directory (-c)")),
 		mcp.WithBoolean("steerable", mcp.Description("Run the child in OMP RPC mode (omp --mode rpc) so it can be steered mid-run with steer/message (default: false = print mode)")),
@@ -1290,7 +1296,7 @@ func registerTools(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("message", steerOptions...), handleSteer)
 
 	scheduleTool := mcp.NewTool("schedule",
-		mcp.WithDescription("Queue a prompt to run as a new child job once the target job reaches a terminal state (done/error/canceled). Survives supervisor restarts. If the target already finished, steer/message to it instead  -  that continues its session immediately."),
+		mcp.WithDescription("Queue a prompt to run after the target job finishes (done or error). Canceling the target also cancels its pending follow-ups. Survives supervisor restarts. To continue a finished job immediately, use steer/message."),
 		mcp.WithString("job_id", mcp.Description("Job ID to wait for (id is accepted as a deprecated alias)")),
 		mcp.WithString("id", mcp.Description("Deprecated alias for job_id")),
 		mcp.WithString("prompt", mcp.Required(), mcp.Description("Prompt for the follow-up job")),
@@ -1430,6 +1436,8 @@ type jobSpec struct {
 	CallerModels *callerModelPolicy
 
 	InheritedModelRules []modelRule
+
+	resume *quotaResume
 }
 
 func startJob(spec jobSpec) (*Job, error) {
@@ -1456,6 +1464,9 @@ func startJob(spec jobSpec) (*Job, error) {
 	if b, alias, err := resolveBackend(spec.Machine); err != nil {
 		return nil, err
 	} else if b != nil {
+		if spec.resume != nil {
+			return nil, fmt.Errorf("machine %s is now an agent backend; job %s cannot continue its OMP session there", spec.Machine, spec.resume.job.ID)
+		}
 		return startBackendJob(spec, alias, b)
 	}
 	remote, err := resolveRemoteMachine(spec.Machine)
@@ -1506,7 +1517,7 @@ func startJob(spec jobSpec) (*Job, error) {
 
 	sessionID := normalizeSessionID(spec.SessionID)
 	if sessionID != "" {
-		if runningJob := store.findRunningJobBySessionID(sessionID); runningJob != nil {
+		if runningJob := store.findRunningJobBySessionID(sessionID); runningJob != nil && (spec.resume == nil || runningJob != spec.resume.job) {
 			return nil, fmt.Errorf("session %s is already running in job %s (pid %d)", sessionID, runningJob.ID, runningJob.PID)
 		}
 	}
@@ -1544,8 +1555,16 @@ func startJob(spec jobSpec) (*Job, error) {
 		title = extractTitle(spec.Prompt)
 	}
 
-	jobID := generateJobID()
-	logPath := filepath.Join(store.logsDir, fmt.Sprintf("%s.log", jobID))
+	var jobID, logPath string
+	logFlags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	if spec.resume != nil {
+
+		jobID, logPath = spec.resume.job.ID, spec.resume.logPath
+		logFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	} else {
+		jobID = generateJobID()
+		logPath = filepath.Join(store.logsDir, fmt.Sprintf("%s.log", jobID))
+	}
 
 	execCtx, cancelFn := context.WithCancel(context.Background())
 	var cmd *exec.Cmd
@@ -1624,50 +1643,56 @@ func startJob(spec jobSpec) (*Job, error) {
 	cmd.Env = env
 	configureChildProcess(cmd)
 
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	logFile, err := os.OpenFile(logPath, logFlags, 0600)
 	if err != nil {
 		cancelFn()
 		return nil, fmt.Errorf("failed to open log file: %w", err)
 	}
 
-	job := &Job{
-		Machine:            spec.Machine,
-		ID:                 jobID,
-		SessionID:          sessionID,
-		ParentSessionID:    spec.ParentSessionID,
-		RootSessionID:      spec.RootSessionID,
-		ParentAgentID:      spec.ParentAgentID,
-		NotifyOnCompletion: spec.NotifyOnCompletion,
-		ParentToolCallID:   spec.ParentToolCallID,
-		SecondaryParents:   mergeSecondaryParents(nil, spec.SecondaryParents, spec.RootSessionID),
-		MetadataVersion:    metadataVersion,
-		Model:              rawModel,
-		ModelRequested:     rawModel,
-		Fallback:           false,
-		FallbackPolicy:     plan.Policy,
-		AllowedModels:      plan.Allowed,
-		ModelRules:         modelRules,
-		Caller:             grant.Caller.Name,
-		Tools:              spec.Tools,
-		MaxCost:            spec.MaxCost,
-		ThinkingRequested:  thinking,
-		PolicyViolations:   append(nonEmpty(policyViolation), grant.Reports...),
-		Prompt:             spec.Prompt,
-		Source:             spec.Source,
-		Title:              title,
-		CWD:                cwd,
-		Yolo:               spec.Yolo,
-		MaxTime:            maxTime,
-		LogPath:            logPath,
-		Status:             "running",
-		Steerable:          spec.Steerable,
-		StartTime:          time.Now(),
-		cmd:                cmd,
-		cancelFn:           cancelFn,
-		monitorDone:        make(chan struct{}),
-	}
-	if spec.Steerable {
-		job.captureDone = make(chan struct{})
+	var job *Job
+	if spec.resume != nil {
+
+		job = spec.resume.job
+	} else {
+		job = &Job{
+			Machine:            spec.Machine,
+			ID:                 jobID,
+			SessionID:          sessionID,
+			ParentSessionID:    spec.ParentSessionID,
+			RootSessionID:      spec.RootSessionID,
+			ParentAgentID:      spec.ParentAgentID,
+			NotifyOnCompletion: spec.NotifyOnCompletion,
+			ParentToolCallID:   spec.ParentToolCallID,
+			SecondaryParents:   mergeSecondaryParents(nil, spec.SecondaryParents, spec.RootSessionID),
+			MetadataVersion:    metadataVersion,
+			Model:              rawModel,
+			ModelRequested:     rawModel,
+			Fallback:           false,
+			FallbackPolicy:     plan.Policy,
+			AllowedModels:      plan.Allowed,
+			ModelRules:         modelRules,
+			Caller:             grant.Caller.Name,
+			Tools:              spec.Tools,
+			MaxCost:            spec.MaxCost,
+			ThinkingRequested:  thinking,
+			PolicyViolations:   append(nonEmpty(policyViolation), grant.Reports...),
+			Prompt:             spec.Prompt,
+			Source:             spec.Source,
+			Title:              title,
+			CWD:                cwd,
+			Yolo:               spec.Yolo,
+			MaxTime:            maxTime,
+			LogPath:            logPath,
+			Status:             "running",
+			Steerable:          spec.Steerable,
+			StartTime:          time.Now(),
+			cmd:                cmd,
+			cancelFn:           cancelFn,
+			monitorDone:        make(chan struct{}),
+		}
+		if spec.Steerable {
+			job.captureDone = make(chan struct{})
+		}
 	}
 
 	var stdin io.WriteCloser
@@ -1685,7 +1710,7 @@ func startJob(spec jobSpec) (*Job, error) {
 			return nil, fmt.Errorf("failed to open rpc stdout: %w", err)
 		}
 
-		stderrFile, err = os.OpenFile(logPath+".stderr", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		stderrFile, err = os.OpenFile(logPath+".stderr", logFlags, 0600)
 		if err != nil {
 			stdin.Close()
 			stdout.Close()
@@ -1707,7 +1732,9 @@ func startJob(spec jobSpec) (*Job, error) {
 		cancelFn()
 		return nil, fmt.Errorf("failed to start omp: %w", err)
 	}
-	job.PID = cmd.Process.Pid
+	if spec.resume == nil {
+		job.PID = cmd.Process.Pid
+	}
 	if remote != nil {
 		if _, err := stdin.Write(remoteInit); err != nil {
 			stdin.Close()
@@ -1719,19 +1746,25 @@ func startJob(spec jobSpec) (*Job, error) {
 		}
 	}
 
-	if limit > 0 {
-		job.Deadline = job.StartTime.Add(limit)
-	}
-	store.add(job)
-	job.mu.Lock()
-	store.armDeadlineLocked(job)
-	job.mu.Unlock()
 	var child *rpcChild
-	if spec.Steerable {
+	if spec.resume != nil {
+		if child, err = store.attachQuotaResume(spec, grant.ModelRules, cmd, cancelFn, stdin, stdout, logFile, stderrFile); err != nil {
+			return nil, err
+		}
+	} else {
+		if limit > 0 {
+			job.Deadline = job.StartTime.Add(limit)
+		}
+		store.add(job)
 		job.mu.Lock()
-		child = startRPCChild(store, job, stdin, stdout, logFile, spec.Prompt)
-		job.rpc = child
+		store.armDeadlineLocked(job)
 		job.mu.Unlock()
+		if spec.Steerable {
+			job.mu.Lock()
+			child = startRPCChild(store, job, stdin, stdout, logFile, spec.Prompt)
+			job.rpc = child
+			job.mu.Unlock()
+		}
 	}
 
 	exited := make(chan struct{})
@@ -1741,9 +1774,15 @@ func startJob(spec jobSpec) (*Job, error) {
 
 	go func() {
 		defer close(job.monitorDone)
+		defer cancelFn()
+		paused := false
 		if child != nil {
 
-			defer compressCaptureLogged(store, job)
+			defer func() {
+				if !paused {
+					compressCaptureLogged(store, job)
+				}
+			}()
 		}
 		defer logFile.Close()
 		if stderrFile != nil {
@@ -1776,6 +1815,14 @@ func startJob(spec jobSpec) (*Job, error) {
 		}
 
 		job.mu.Lock()
+		if job.quotaPausedLocked() {
+
+			paused = true
+			store.releasePausedWorkerLocked(job)
+			job.mu.Unlock()
+			store.save(job)
+			return
+		}
 		if job.EndTime.IsZero() {
 			job.EndTime = time.Now()
 		}
@@ -1801,6 +1848,8 @@ func startJob(spec jobSpec) (*Job, error) {
 			}
 		}
 		job.rpc = nil
+
+		job.finishCaptureLocked()
 		job.mu.Unlock()
 
 		job.refreshSessionMetadata()
@@ -1886,7 +1935,7 @@ func handleRun(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolR
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	job, err := startJob(jobSpec{
+	spec := jobSpec{
 		Prompt:             prompt,
 		Source:             source,
 		Machine:            getStringArg(args, "machine", ""),
@@ -1911,7 +1960,13 @@ func handleRun(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolR
 		MaxCost:            maxCost,
 		Caller:             callerFrom(ctx),
 		CallerModels:       callerModels,
-	})
+	}
+	var job *Job
+	if id := getStringArg(args, "resume_job_id", ""); id != "" {
+		job, err = resumeOwnedJob(id, spec)
+	} else {
+		job, err = startJob(spec)
+	}
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -2114,10 +2169,14 @@ func (j *Job) addExecutionMetadataLocked(out map[string]any) {
 	}
 
 	var retry *retryState
-	if j.Status == "running" && j.retry != nil && time.Now().Before(j.retry.until()) {
-		retry = j.retry
+	if j.Status == "running" && j.Retry != nil && (j.Retry.recovery() || time.Now().Before(j.Retry.until())) {
+		retry = j.Retry
 	}
 	out["retry_state"] = retry
+
+	if j.QuotaRecoveries > 0 {
+		out["quota_recoveries"] = j.QuotaRecoveries
+	}
 	if j.Caller != "" {
 		out["caller"] = j.Caller
 	}
@@ -2186,7 +2245,7 @@ func handleCancel(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	}
 
 	job.mu.Lock()
-	if job.Status != "running" || !isProcessAlive(job.PID) {
+	if job.Status != "running" || !job.aliveLocked() {
 		if job.Status == "running" {
 			job.Status = "error"
 			if job.EndTime.IsZero() {
@@ -2221,6 +2280,8 @@ func handleCancel(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTo
 	if job.EndTime.IsZero() {
 		job.EndTime = time.Now()
 	}
+
+	job.endQuotaWaitLocked()
 	job.mu.Unlock()
 
 	if cancelFn != nil {
@@ -2343,6 +2404,8 @@ func main() {
 	globalAgents.startReaper(15 * time.Second)
 
 	globalCrons.startTicker()
+
+	globalStore.resumeQuotaWaits()
 	if globalAgents.auth.disabled {
 		log.Printf("Agent registry: registration DISABLED (SUPERVISOR_REGISTRY_DISABLED)")
 	} else if globalAgents.auth.tokenPath != "" {

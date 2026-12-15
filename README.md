@@ -464,6 +464,8 @@ When an `omp` RPC worker announces a retry, Supervisor keeps the job running dur
 
 The plugin notifies the parent of rate limits and other waits of at least a minute without releasing the job's result or its wave. The notification gives the next attempt time. The job deadline still applies: use `extend` if the worker needs more time, or `cancel` to stop it. Whether the worker waits for a quota reset depends on the destination's `omp` retry settings.
 
+If normal retries run out and the provider gives a usable quota reset time, Supervisor can pause the job and resume the same session at most twice. Pauses survive a Supervisor restart. `retry_state.recoveryAttempt` identifies a pending recovery and `quota_recoveries` counts automatic resumptions. Recovery never extends the original deadline, raises the cost limit or undoes a cancellation.
+
 ### Model policy on agent backends
 
 Agent backends participate in model rules through their model IDs:
@@ -484,11 +486,11 @@ Agent backends participate in model rules through their model IDs:
 
 ### One-shot follow-ups with `schedule`
 
-Use `remote` op `schedule` (MCP tool `schedule`) to queue a prompt that starts automatically when a target job reaches a terminal state (`done`, `error`, or `canceled`).
+Use `remote` op `schedule` (MCP tool `schedule`) to queue a prompt that starts when a target finishes (`done` or `error`). Canceling the target also cancels pending follow-ups.
 
 - Schedules are persisted in `<SUPERVISOR_DATA_DIR>/schedules` and survive Supervisor restarts.
 - `machine`, `cwd`, and `model` default to the target job's values (`thinking` inherits when `model` is inherited). `resume` defaults to `true` so the follow-up continues the target's `omp` session (`-r`).
-- If the target job is already finished, the follow-up starts immediately.
+- If the target job is already finished, the follow-up starts immediately. With `resume` enabled, a missing session fails the schedule instead of starting from scratch.
 - Cancel a pending schedule with `remote` op `cancel` and `scheduleId: "sch_..."`.
 
 ### Recurring jobs with `cron`

@@ -133,12 +133,17 @@ func (s *ScheduleStore) pendingFor(jobID string) []*Schedule {
 	return out
 }
 
-func (s *ScheduleStore) claimPending(jobID string) []*Schedule {
+func (s *ScheduleStore) claimPending(jobID string, canceled bool) []*Schedule {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []*Schedule
 	for _, sch := range s.items {
 		if sch.TargetJobID == jobID && sch.Status == "pending" {
+			if canceled {
+				sch.Status = "canceled"
+				s.saveLocked(sch)
+				continue
+			}
 			sch.Status = "starting"
 			s.saveLocked(sch)
 			out = append(out, sch)
@@ -187,8 +192,23 @@ func (s *ScheduleStore) onJobTerminal(jobID string) {
 	if globalCrons != nil {
 		globalCrons.onJobTerminal(jobID)
 	}
-	for _, sch := range s.claimPending(jobID) {
-		child, err := startJob(sch.spec())
+	target := globalStore.get(jobID)
+	if target == nil {
+		for _, sch := range s.claimPending(jobID, false) {
+			s.markFired(sch, "", fmt.Errorf("target job %s no longer exists", jobID))
+		}
+		return
+	}
+	target.mu.RLock()
+	canceled := target.Status == "canceled"
+	target.mu.RUnlock()
+	for _, sch := range s.claimPending(jobID, canceled) {
+		spec := sch.spec()
+		if sch.Resume && spec.SessionID == "" {
+			s.markFired(sch, "", fmt.Errorf("job %s has no resumable session", jobID))
+			continue
+		}
+		child, err := startJob(spec)
 		if err != nil {
 			log.Printf("schedule %s failed to start after job %s: %v", sch.ID, jobID, err)
 			s.markFired(sch, "", err)
@@ -211,17 +231,13 @@ func (s *ScheduleStore) reconcile() {
 
 	for jobID := range targets {
 		target := globalStore.get(jobID)
-		if target == nil {
-			for _, sch := range s.claimPending(jobID) {
-				s.markFired(sch, "", fmt.Errorf("target job %s no longer exists", jobID))
+		if target != nil {
+			target.mu.RLock()
+			live := target.Status == "running" && target.aliveLocked()
+			target.mu.RUnlock()
+			if live {
+				continue
 			}
-			continue
-		}
-		target.mu.RLock()
-		live := target.Status == "running" && target.aliveLocked()
-		target.mu.RUnlock()
-		if live {
-			continue
 		}
 		s.onJobTerminal(jobID)
 	}
@@ -301,8 +317,6 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 	}
 
 	target.mu.RLock()
-	targetStatus := target.Status
-	targetAlive := target.aliveLocked()
 	targetCWD := target.CWD
 
 	targetModel := target.ModelRequested
@@ -365,6 +379,10 @@ func handleSchedule(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 	}
 	globalSchedules.add(sch)
 
+	target.mu.RLock()
+	targetStatus := target.Status
+	targetAlive := target.aliveLocked()
+	target.mu.RUnlock()
 	if targetStatus != "running" || !targetAlive {
 		globalSchedules.onJobTerminal(targetID)
 	}

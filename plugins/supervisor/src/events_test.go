@@ -1036,8 +1036,8 @@ func TestAutoRetryWaitReachesCaptureAndClears(t *testing.T) {
 		for time.Now().Before(deadline) {
 			job.mu.RLock()
 			got := 0
-			if job.retry != nil {
-				got = job.retry.Attempt
+			if job.Retry != nil {
+				got = job.Retry.Attempt
 			}
 			job.mu.RUnlock()
 			if got == want {
@@ -1050,7 +1050,7 @@ func TestAutoRetryWaitReachesCaptureAndClears(t *testing.T) {
 	waitForRetry(1)
 
 	job.mu.RLock()
-	startedAt := job.retry.StartedAtMs
+	startedAt := job.Retry.StartedAtMs
 	job.mu.RUnlock()
 	if startedAt <= 0 {
 		t.Fatalf("startedAtMs was not stamped at announce: %d", startedAt)
