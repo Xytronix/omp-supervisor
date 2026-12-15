@@ -456,6 +456,13 @@ Before launching on an `omp` host, the Supervisor queries `omp models --policy -
 - Canonical `provider/id:level` selectors and explicit `fallback` entries are rewritten to the destination's configured route when the destination maps them.
 - Child `omp` processes run with `OMP_MODEL_POLICY=enforce` so they apply the host policy to their own model switches.
 - **`fallback` modes:** A concrete `model` defaults to `none` (no fallback chains; if another model answers, the model guard stops the job with `termination_reason` set to `model_guard` and exit code `125`). `chain` uses the destination's fallback chains (the default for roles and the default model). A comma-separated list of concrete `provider/model` selectors allows only those fallbacks in order.
+- To keep a role on its configured model, pass `model: "@task", fallback: "none"`. This disables automatic fallback in the child. The separate model guard applies to concrete model IDs, not role names.
+
+### Waiting for a provider retry
+
+When an `omp` RPC worker announces a retry, Supervisor keeps the job running during the wait. `status` and `events` expose `retry_state` with the attempt, retry budget, delay, start time and sanitized error. The field returns to `null` when the wait ends.
+
+The plugin notifies the parent of rate limits and other waits of at least a minute without releasing the job's result or its wave. The notification gives the next attempt time. The job deadline still applies: use `extend` if the worker needs more time, or `cancel` to stop it. Whether the worker waits for a quota reset depends on the destination's `omp` retry settings.
 
 ### Model policy on agent backends
 

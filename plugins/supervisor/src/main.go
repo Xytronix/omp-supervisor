@@ -223,6 +223,8 @@ type Job struct {
 	lastTurnEndedAt    time.Time `json:"-"`
 	completionNotified bool
 
+	retry *retryState `json:"-"`
+
 	backendMu        sync.Mutex `json:"-"`
 	backendDelivered bool       `json:"-"`
 
@@ -2110,6 +2112,12 @@ func (j *Job) addExecutionMetadataLocked(out map[string]any) {
 	if line := j.modelLineLocked(); line != "" {
 		out["model_line"] = line
 	}
+
+	var retry *retryState
+	if j.Status == "running" && j.retry != nil && time.Now().Before(j.retry.until()) {
+		retry = j.retry
+	}
+	out["retry_state"] = retry
 	if j.Caller != "" {
 		out["caller"] = j.Caller
 	}

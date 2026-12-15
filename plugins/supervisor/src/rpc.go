@@ -135,6 +135,11 @@ type rpcFrame struct {
 
 	From   json.RawMessage `json:"from"`
 	Reason json.RawMessage `json:"reason"`
+
+	Attempt      int     `json:"attempt"`
+	MaxAttempts  int     `json:"maxAttempts"`
+	DelayMs      float64 `json:"delayMs"`
+	ErrorMessage string  `json:"errorMessage"`
 }
 
 type rpcEnvelope struct {
@@ -196,6 +201,25 @@ type rpcRetryFallback struct {
 	OriginalSelector string `json:"originalSelector"`
 
 	Reason string `json:"reason"`
+}
+
+type retryState struct {
+	Attempt      int    `json:"attempt"`
+	MaxAttempts  int    `json:"maxAttempts"`
+	DelayMs      int64  `json:"delayMs"`
+	StartedAtMs  int64  `json:"startedAtMs"`
+	ErrorMessage string `json:"errorMessage"`
+}
+
+func (r *retryState) until() time.Time {
+	return time.UnixMilli(r.StartedAtMs + r.DelayMs)
+}
+
+const retryErrorMaxChars = 1024
+
+func retryErrorMessage(raw string) string {
+	msg, _ := headCut(sanitizeSecretString(raw), retryErrorMaxChars)
+	return msg
 }
 
 type modelSwitch struct {
@@ -413,11 +437,25 @@ func (c *rpcChild) touch() {
 
 func (c *rpcChild) sinceActivity() time.Duration {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.lastActivity.IsZero() {
+	last := c.lastActivity
+	c.mu.Unlock()
+	c.job.mu.RLock()
+	if r := c.job.retry; r != nil {
+		if end := r.until(); end.After(last) {
+			last = end
+		}
+	}
+	c.job.mu.RUnlock()
+	if last.IsZero() {
 		return 0
 	}
-	return time.Since(c.lastActivity)
+	return time.Since(last)
+}
+
+func (c *rpcChild) retryWaiting() bool {
+	c.job.mu.RLock()
+	defer c.job.mu.RUnlock()
+	return c.job.retry != nil && time.Now().Before(c.job.retry.until())
 }
 
 func (c *rpcChild) sinceLastSend() time.Duration {
@@ -567,6 +605,27 @@ func (c *rpcChild) handleFrame(frame rpcFrame) {
 	if frame.Type != "response" {
 		c.touch()
 	}
+
+	switch frame.Type {
+	case "auto_retry_start":
+		c.job.mu.Lock()
+		c.job.retry = &retryState{
+			Attempt:      frame.Attempt,
+			MaxAttempts:  frame.MaxAttempts,
+			DelayMs:      int64(frame.DelayMs),
+			StartedAtMs:  time.Now().UnixMilli(),
+			ErrorMessage: retryErrorMessage(frame.ErrorMessage),
+		}
+		c.job.mu.Unlock()
+	case "auto_retry_end", "agent_start", "turn_start", "turn_end", "agent_end",
+		"message_start", "message_update", "message_end",
+		"tool_execution_start", "tool_execution_update", "tool_execution_end",
+		"retry_fallback_applied", "retry_fallback_succeeded",
+		"model_changed", "prompt_result":
+		c.job.mu.Lock()
+		c.job.retry = nil
+		c.job.mu.Unlock()
+	}
 	switch frame.Type {
 	case "ready":
 		c.readyOne.Do(func() { close(c.ready) })
@@ -710,7 +769,7 @@ func (c *rpcChild) awaitFirstTerminal() bool {
 			continue
 		}
 		failures = 0
-		if st.IsStreaming || st.IsCompacting || st.QueuedMessageCount > 0 || c.sinceLastSend() < rpcSendGrace {
+		if st.IsStreaming || st.IsCompacting || st.QueuedMessageCount > 0 || c.sinceLastSend() < rpcSendGrace || c.retryWaiting() {
 			idlePolls = 0
 			continue
 		}
@@ -766,7 +825,7 @@ func (c *rpcChild) awaitNextTerminal() bool {
 			idlePolls = 0
 			continue
 		}
-		if st.IsStreaming || st.IsCompacting || st.QueuedMessageCount > 0 || c.sinceLastSend() < rpcSendGrace {
+		if st.IsStreaming || st.IsCompacting || st.QueuedMessageCount > 0 || c.sinceLastSend() < rpcSendGrace || c.retryWaiting() {
 			idlePolls = 0
 			continue
 		}
@@ -797,6 +856,11 @@ func (c *rpcChild) waitUntilSettled() bool {
 
 			return false
 		}
+
+		if c.retryWaiting() {
+			deadline = time.Now().Add(rpcSettleTimeout)
+			continue
+		}
 		st, err := c.getState()
 		if err != nil {
 			if c.isClosed() {
@@ -818,7 +882,7 @@ func (c *rpcChild) waitUntilSettled() bool {
 		if c.sendCount() != baseline {
 			return false
 		}
-		if !st.IsStreaming && !st.IsCompacting && st.QueuedMessageCount == 0 {
+		if !st.IsStreaming && !st.IsCompacting && st.QueuedMessageCount == 0 && !c.retryWaiting() {
 			c.forceFinish()
 			return true
 		}

@@ -69,7 +69,7 @@ function agentPromptSource(source) {
     return out;
 }
 
-const SUPERVISOR_PLUGIN_VERSION = "0.7.2";
+const SUPERVISOR_PLUGIN_VERSION = "0.8.0";
 const SUPERVISOR_RELEASE_REPO = "Xytronix/omp-supervisor";
 const DEFAULT_HUB_URL = "";
 const SUPERVISOR_PORT = Number.isSafeInteger(Number(process.env.SUPERVISOR_PORT)) && Number(process.env.SUPERVISOR_PORT) > 0 ? Number(process.env.SUPERVISOR_PORT) : 18200;
@@ -736,6 +736,7 @@ function createJobFeed(jobId) {
             for (const row of page.events) if (isRecord(row) && isRecord(row.event)) project(row.event);
             feed.cursor = page.next_cursor;
             if (typeof page.status === "string") feed.status = page.status;
+            feed.retry = page.retry_state;
             feed.streamClosed = page.stream_closed === true;
             feed.hasMore = page.has_more === true;
             feed.captureError = typeof page.capture_error === "string" ? page.capture_error : "";
@@ -911,6 +912,22 @@ function createJobTracker(pi) {
         return { payload };
     };
 
+    const reportWait = (job, feed) => {
+        const retry = feed.retry;
+        const until = retry?.startedAtMs + retry?.delayMs;
+        if (feed.status !== "running" || !(new Date(until).getTime() > Date.now())) {
+            job.retryUntil = undefined;
+            return;
+        }
+        if (job.retryUntil === until) return;
+        const limited = /\b429\b|rate[_ -]?limit|usage limit|quota/i.test(retry.errorMessage);
+        if (!limited && retry.delayMs < 60000) return;
+        const label = oneLine([jobLabel(job), job.machine, feed.model || job.model].filter(Boolean).join(" · ")).replaceAll("<", "&lt;");
+        const content = `${label}: ${limited ? "rate limited" : "retrying"}. Next attempt ${new Date(until).toISOString()}. Wait, extend or cancel the job.`;
+        pi.sendMessage({ customType: "worker-retry", content, display: true }, { deliverAs: "followUp", triggerTurn: true });
+        job.retryUntil = until;
+    };
+
     const observe = async (job, signal) => {
         const feed = feedFor(job.jobId);
         try {
@@ -928,11 +945,14 @@ function createJobTracker(pi) {
             if (state.missing) return { status: "lost", text: `Remote job ${jobLabel(job)} is no longer known to the Supervisor: ${state.error}` };
             if (state.payload) {
                 feed.status = state.payload.status || feed.status;
+                feed.retry = state.payload.retry_state;
+                reportWait(job, feed);
                 if (typeof state.payload.last_tool === "string" && state.payload.last_tool) feed.progress = `tool ${state.payload.last_tool}`;
                 if (isTerminalStatus(state.payload.status)) return finalReport(job, state.payload.status, signal);
             }
             return undefined;
         }
+        reportWait(job, feed);
         return feed.drained() ? finalReport(job, feed.status, signal) : undefined;
     };
 

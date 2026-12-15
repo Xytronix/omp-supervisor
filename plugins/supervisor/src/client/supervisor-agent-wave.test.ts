@@ -32,6 +32,7 @@ const mcpText = (id, value) => Response.json({ jsonrpc: "2.0", id, result: { con
 const terminal = status => !["running", "queued", "pending", "starting"].includes(status);
 
 function harness(how, entries = []) {
+  const retries = new Map();
   const hooks = new Map(), timers = new Map(), sent = [], registered = [], completions = [], runs = [], replies = [], cancels = [], steers = [];
   const status = new Map(), reports = new Map(), events = new Map(), gates = new Map(), continuations = new Map();
   let next = 0, tool;
@@ -88,7 +89,7 @@ function harness(how, entries = []) {
       if (name === "events") {
         await gates.get(args.job_id);
         const s = status.get(args.job_id), list = events.get(args.job_id) ?? [];
-        return mcpText(body.id, { from_cursor: args.after, next_cursor: Math.max(args.after, list.length), events: list.slice(args.after).map(event => ({ event })), status: s, stream_closed: terminal(s), has_more: false });
+        return mcpText(body.id, { from_cursor: args.after, next_cursor: Math.max(args.after, list.length), events: list.slice(args.after).map(event => ({ event })), status: s, retry_state: retries.get(args.job_id), stream_closed: terminal(s), has_more: false });
       }
       if (name === "result") return mcpText(body.id, { status: status.get(args.job_id), machine: "box-a", report: reports.get(args.job_id) ?? `report of ${args.job_id}` });
       if (name === "message" || name === "steer") {
@@ -120,6 +121,7 @@ function harness(how, entries = []) {
   };
   return {
     sent, registered, completions, status, reports, entries, spawn, pump, runs, replies, cancels, events, gates, steers, continuations, startRun,
+    retries,
     finish: async (jobId, final = "done") => { status.set(jobId, final); await pump(); },
     cancel: jobId => tool.execute("call_cancel", { op: "cancel", to: jobId }, undefined, undefined, ctx),
     start: () => hooks.get("session_start")({}, ctx),
@@ -140,6 +142,26 @@ test("hook mode hands the wave to omp as deliveryGroup and leaves other jobs unc
     expect(h.registered.map(entry => entry.options.deliveryGroup)).toEqual(["w1", "w1", undefined, undefined]);
     expect(Object.keys(h.registered[2].options)).toEqual(["intent"]);
     expect(Object.keys(h.registered[3].options)).toEqual(["intent"]);
+  } finally { await h.stop(); }
+});
+
+test("a waiting worker wakes the parent once without releasing its wave", async () => {
+  const h = harness("fallback");
+  try {
+    await h.start();
+    await h.spawn("a", "pair");
+    await h.spawn("b", "pair");
+    h.retries.set("sub_a", { startedAtMs: Date.now(), delayMs: 300000, errorMessage: "429 private provider details" });
+    await h.pump();
+    await h.pump();
+    await h.finish("sub_b");
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0].message.content).toContain("sub_a");
+    expect(h.sent[0].message.content).toContain("rate limited");
+    expect(h.sent[0].message.content).not.toContain("private provider details");
+    expect(h.sent[0].options.triggerTurn).toBe(true);
+    await h.finish("sub_a");
+    expect(ids(h.sent[1].message)).toEqual(["sub_a", "sub_b"]);
   } finally { await h.stop(); }
 });
 
