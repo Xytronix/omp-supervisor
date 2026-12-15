@@ -1,5 +1,5 @@
 {
   "name": "omp-supervisor",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Durable supervisor service plus agent bridge for omp jobs"
 }

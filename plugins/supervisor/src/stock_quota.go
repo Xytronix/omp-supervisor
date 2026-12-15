@@ -10,7 +10,7 @@ import (
 var (
 	stockLimit      = regexp.MustCompile(`(?i)^(?:http )?429\b.*\b(?:rate[ _-]?limit(?:ed|[ _-](?:error|exceeded))?|usage[ _-]limit(?:[ _-]reached)?|too many requests)\b`)
 	stockDenied     = regexp.MustCompile(`(?i)billing|credit|balance|spend|insufficient|payment|prepaid|recharge|top[ -]?up|policy|denied|blocked|forbidden|disabled|unauthorized|cancel|aborted|allowance|upgrade|budget|hard[ _-]limit`)
-	stockRetryAfter = regexp.MustCompile(`(?i)\bretry-after-ms=([0-9]+)\s*$`)
+	stockRetryAfter = regexp.MustCompile(`(?i)\bretry-after-ms=([0-9]+)(?: \(type=[^\s()]+(?: param=[^\s()]+(?: code=[^\s()]+)?)?\))?\s*$`)
 )
 
 func stockQuotaResetAt(frame rpcFrame, now time.Time) time.Time {
