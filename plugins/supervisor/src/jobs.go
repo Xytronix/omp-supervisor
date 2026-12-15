@@ -23,9 +23,12 @@ type jobSummary struct {
 	SessionID          string      `json:"session_id,omitempty"`
 	ContinuedFromJobID string      `json:"continued_from_job_id,omitempty"`
 	ContinuedByJobID   string      `json:"continued_by_job_id,omitempty"`
+	IdempotencyKey     string      `json:"idempotency_key,omitempty"`
 	StartTime          time.Time   `json:"start_time"`
 	MaxTime            string      `json:"max_time,omitempty"`
 	Deadline           string      `json:"deadline,omitempty"`
+
+	idempotencyScope string
 }
 
 type retainedJobsPage struct {
@@ -56,6 +59,8 @@ func (s *JobStore) retainedJobs(limit int, offset int64) retainedJobsPage {
 			ContinuedFromJobID: job.ContinuedFromJobID,
 			SecondaryParents:   append([]JobParent(nil), job.SecondaryParents...),
 			ContinuedByJobID:   job.ContinuedByJobID,
+			IdempotencyKey:     job.IdempotencyKey,
+			idempotencyScope:   job.IdempotencyScope,
 			MaxTime:            job.MaxTime,
 		}
 		if !job.Deadline.IsZero() {
@@ -101,7 +106,15 @@ func handleJobs(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallTool
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	data, err := json.Marshal(globalStore.retainedJobs(int(limit), offset))
+	page := globalStore.retainedJobs(int(limit), offset)
+
+	scope := idempotencyScope(callerFrom(ctx))
+	for i := range page.Jobs {
+		if page.Jobs[i].idempotencyScope != scope {
+			page.Jobs[i].IdempotencyKey = ""
+		}
+	}
+	data, err := json.Marshal(page)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}

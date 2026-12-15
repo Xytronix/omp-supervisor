@@ -124,6 +124,16 @@ The plugin registers a `remote` tool with 18 operations mapped to the Supervisor
 
 If your `omp` build already provides a native `remote` tool, the plugin leaves it in place and disables its own job tracker so jobs are not tracked twice. In that case, `/supervisor jobs` reads this session's jobs directly from the hub.
 
+### Retrying a launch and receiving completion
+
+Give `remote` `spawn` or `schedule` an `idempotencyKey` when you need to retry after losing a response. Reuse the key with the same arguments to retrieve the original job or schedule. Changing the request under the same key is an error. Keys are scoped to the caller and operation. Anonymous callers share a scope, so use a project-specific prefix. If the hub cannot confirm what happened before a crash, inspect `jobs` rather than launching a duplicate.
+
+To request a notification, set `notifyOnCompletion: true` and `parentAgentId` to a configured webhook ID or an exact registered agent or session ID. Agent delivery requires permission to prompt the recipient. The hub persists pending notifications and retries failed deliveries across restarts. Webhook consumers should deduplicate on `event_id`, since delivery is at least once.
+
+Direct MCP clients can check `capabilities` before asking `run` or `schedule` for `idempotency_key`, `notify_on_completion` and `completion_target`. The target is separate from the job's `parent_agent_id` linkage. The plugin refuses an unsupported keyed launch rather than silently dropping the key.
+
+Based on [Blyzer's keyed launches and completion callbacks](https://github.com/blyzer/omp-supervisor/pull/1).
+
 ### Live tracking and transcripts
 
 Spawned jobs are tracked by the session that started them. The plugin selects the first available integration:
@@ -622,7 +632,8 @@ Registrations persist under `<SUPERVISOR_DATA_DIR>/agents/`. Without a heartbeat
 | `SUPERVISOR_CAPTURE_ARCHIVE_RETENTION_DAYS` | `30` | Server | Days (`1..365`) to retain archived captures before cleanup. |
 | `SUPERVISOR_CAPTURE_FORBIDDEN` | Unset | Server | Path subtree blocked from capture archiving. |
 | `SUPERVISOR_PUBLIC_BASE_URL` | Unset | Server | Public base URL for webhook answer callbacks. |
-| `SUPERVISOR_COMPLETION_WEBHOOKS` | Unset | Server | JSON array of explicit opt-in webhook peer definitions. |
+| `SUPERVISOR_COMPLETION_WEBHOOKS` | Unset | Server | JSON array of opt-in `grok-*` webhook peers. |
+| `SUPERVISOR_CALLBACK_WEBHOOKS` | Unset | Server | JSON array of other completion targets, each with `id`, `name`, `url` and `key`. |
 | `SUPERVISOR_URL` | Connection file, then local hub | Client | Hub base URL. |
 | `SUPERVISOR_TOKEN` | Connection file, then local token | Client | Hub enrollment token. |
 | `SUPERVISOR_CALLER_TOKEN` | Connection file `caller_token` | Client | Secret token sent in `X-Supervisor-Caller-Token` for `policy.json`. |

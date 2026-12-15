@@ -96,7 +96,8 @@ func resumeOwnedJob(id string, request jobSpec) (*Job, error) {
 	spec.Prompt, spec.Source = request.Prompt, request.Source
 	spec.ParentSessionID, spec.RootSessionID = request.ParentSessionID, request.RootSessionID
 	spec.ParentAgentID, spec.ParentToolCallID = request.ParentAgentID, request.ParentToolCallID
-	spec.NotifyOnCompletion = request.NotifyOnCompletion
+	spec.NotifyOnCompletion, spec.CompletionTarget = request.NotifyOnCompletion, request.CompletionTarget
+	spec.IdempotencyKey, spec.IdempotencyScope = request.IdempotencyKey, request.IdempotencyScope
 	spec.Caller, spec.CallerModels = request.Caller, request.CallerModels
 	return launchContinuation(tail, spec)
 }
@@ -115,6 +116,7 @@ func (tail *Job) continuationSpecLocked() jobSpec {
 		Fallback:           tail.FallbackPolicy,
 		ParentAgentID:      tail.ParentAgentID,
 		NotifyOnCompletion: tail.NotifyOnCompletion,
+		CompletionTarget:   tail.completionTargetLocked(),
 
 		Tools:               append([]string(nil), tail.Tools...),
 		MaxCost:             tail.MaxCost,

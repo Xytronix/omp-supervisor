@@ -236,7 +236,7 @@ func (s *JobStore) endAfterQuotaLocked(j *Job, report string) {
 	j.mu.Unlock()
 	log.Printf("job %s: %s", j.ID, report)
 	s.save(j)
-	notifyCompletionWebhooks(j)
+	armCompletionNotification(j)
 	if globalSchedules != nil {
 		globalSchedules.onJobTerminal(j.ID)
 	}
