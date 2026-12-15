@@ -72,6 +72,8 @@ type CronRun struct {
 	Report       string          `json:"report,omitempty"`
 	ReportFile   string          `json:"report_file,omitempty"`
 	Deliveries   []DeliveryState `json:"deliveries,omitempty"`
+
+	TerminationReason string `json:"termination_reason,omitempty"`
 }
 
 type Cron struct {
@@ -465,7 +467,7 @@ func (s *CronStore) finalizeLocked(c *Cron, now time.Time) {
 		run.Status, run.Error = "error", "job record no longer exists"
 	} else {
 		job.mu.RLock()
-		status, exitCode := job.Status, job.ExitCode
+		status, exitCode, termination := job.Status, job.ExitCode, job.TerminationReason
 		report, run.SessionID = job.Report, job.SessionID
 		if !job.EndTime.IsZero() {
 			run.EndedAt = job.EndTime
@@ -483,7 +485,10 @@ func (s *CronStore) finalizeLocked(c *Cron, now time.Time) {
 			run.Status, run.Error = "error", "job process vanished"
 		default:
 			run.Status = "error"
-			if exitCode == 3 {
+			if status == "error" && termination == providerPolicyReason {
+				run.TerminationReason = termination
+				run.Error = "provider policy refusal: the provider refused the prompt under its usage policy; the run is not retried"
+			} else if exitCode == 3 {
 				run.Error = "stopped at its max_cost budget (exit 3)"
 			} else {
 				run.Error = fmt.Sprintf("job ended with status %s (exit %d)", status, exitCode)
@@ -506,7 +511,8 @@ func (s *CronStore) afterRunLocked(c *Cron, run *CronRun, now time.Time) {
 	deliver := false
 	switch run.Status {
 	case "error", "start_failed":
-		if run.Attempt <= c.Retries {
+
+		if run.Attempt <= c.Retries && run.TerminationReason != providerPolicyReason {
 			c.RetryAttempt = run.Attempt
 			backoff := cronRetryBase
 			for i := 1; i < run.Attempt; i++ {

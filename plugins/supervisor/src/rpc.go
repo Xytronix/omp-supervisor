@@ -45,6 +45,7 @@ type rpcChild struct {
 
 	quotaResetAt  time.Time
 	providerError bool
+	policyRefusal bool
 }
 
 type rpcContent struct {
@@ -57,6 +58,8 @@ type rpcMessage struct {
 	ErrorMessage string          `json:"errorMessage"`
 	Role         string          `json:"role"`
 	Content      json.RawMessage `json:"content"`
+
+	StopDetails json.RawMessage `json:"stopDetails"`
 }
 
 type rpcMessages []rpcMessage
@@ -605,6 +608,7 @@ func (c *rpcChild) handleFrame(frame rpcFrame) {
 			if c.terminalError == "" {
 				c.terminalError = "Initial prompt failed"
 			}
+			c.policyRefusal = providerPolicyEnvelope(string(frame.Error))
 		}
 		c.mu.Unlock()
 		if initialFailure {
@@ -622,21 +626,38 @@ func (c *rpcChild) handleFrame(frame rpcFrame) {
 	persistRetry := false
 	switch frame.Type {
 	case "auto_retry_start":
+
+		c.mu.Lock()
+		policy := c.policyRefusal || providerPolicyEnvelope(frame.ErrorMessage)
+		if policy && !c.policyRefusal {
+			c.terminalError = sanitizeSecretString(frame.ErrorMessage)
+		}
+		c.policyRefusal = policy
+		c.mu.Unlock()
+		if policy {
+			c.reply(map[string]any{"type": "abort_retry"})
+			log.Printf("job %s: provider policy refusal; aborted the child's automatic retry", c.job.ID)
+		}
 		var resetMs int64
 		if reset := frameQuotaResetAt(frame, time.Now()); !reset.IsZero() {
 			resetMs = reset.UnixMilli()
 		}
 		c.job.mu.Lock()
 		if !c.job.Retry.recovery() {
-			c.job.Retry = &retryState{
-				Attempt:        frame.Attempt,
-				MaxAttempts:    frame.MaxAttempts,
-				DelayMs:        int64(frame.DelayMs),
-				StartedAtMs:    time.Now().UnixMilli(),
-				ErrorMessage:   retryErrorMessage(frame.ErrorMessage),
-				QuotaResetAtMs: resetMs,
+			if policy {
+				persistRetry = c.job.Retry != nil
+				c.job.Retry = nil
+			} else {
+				c.job.Retry = &retryState{
+					Attempt:        frame.Attempt,
+					MaxAttempts:    frame.MaxAttempts,
+					DelayMs:        int64(frame.DelayMs),
+					StartedAtMs:    time.Now().UnixMilli(),
+					ErrorMessage:   retryErrorMessage(frame.ErrorMessage),
+					QuotaResetAtMs: resetMs,
+				}
+				persistRetry = true
 			}
-			persistRetry = true
 		}
 		c.job.mu.Unlock()
 	case "auto_retry_end", "agent_start", "turn_start", "turn_end", "agent_end",
@@ -938,8 +959,13 @@ func (c *rpcChild) noteOutcome(message rpcMessage) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if c.policyRefusal {
+		return
+	}
 	c.terminalError = ""
 	c.providerError = message.StopReason == "error"
+	c.policyRefusal = providerPolicyRefusal(message)
 	if message.StopReason == "error" || message.StopReason == "aborted" {
 		c.terminalError = sanitizeSecretString(message.ErrorMessage)
 		if c.terminalError == "" {
@@ -952,7 +978,8 @@ func (c *rpcChild) forceFinish() {
 	c.mu.Lock()
 	terminalError := c.terminalError
 	quotaReset := c.quotaResetAt
-	if !c.providerError {
+	policy := c.policyRefusal
+	if !c.providerError || policy {
 
 		quotaReset = time.Time{}
 	}
@@ -965,7 +992,13 @@ func (c *rpcChild) forceFinish() {
 		if !paused {
 			c.job.Status = "done"
 			c.job.ExitCode = 0
-			if terminalError != "" {
+			if policy {
+				c.job.Status = "error"
+				c.job.ExitCode = 1
+				c.job.TerminationReason = providerPolicyReason
+				c.job.Report, c.job.reportPinned = providerPolicyReport(terminalError), true
+				c.job.Retry = nil
+			} else if terminalError != "" {
 				c.job.Status = "error"
 				c.job.ExitCode = 1
 				c.job.Report = terminalError

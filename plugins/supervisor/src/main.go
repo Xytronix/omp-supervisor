@@ -227,6 +227,8 @@ type Job struct {
 
 	QuotaRecoveries int `json:"quota_recoveries,omitempty"`
 
+	TerminationReason string `json:"termination_reason,omitempty"`
+
 	quotaTimer *time.Timer `json:"-"`
 
 	backendMu        sync.Mutex `json:"-"`
@@ -2132,6 +2134,9 @@ func (j *Job) addExecutionMetadataLocked(out map[string]any) {
 	}
 	if j.Status == "error" && j.ExitCode == modelGuardExit {
 		out["termination_reason"] = "model_guard"
+	}
+	if j.Status == "error" && j.TerminationReason != "" {
+		out["termination_reason"] = j.TerminationReason
 	}
 	if j.FallbackPolicy != "" {
 		out["fallback_policy"] = j.FallbackPolicy

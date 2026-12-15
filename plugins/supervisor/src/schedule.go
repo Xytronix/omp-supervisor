@@ -201,8 +201,14 @@ func (s *ScheduleStore) onJobTerminal(jobID string) {
 	}
 	target.mu.RLock()
 	canceled := target.Status == "canceled"
+	policy := target.Status == "error" && target.TerminationReason == providerPolicyReason
 	target.mu.RUnlock()
 	for _, sch := range s.claimPending(jobID, canceled) {
+
+		if sch.Resume && policy {
+			s.markFired(sch, "", fmt.Errorf("job %s ended on a provider policy refusal; resuming its session would resend the refused prompt, so the follow-up did not start", jobID))
+			continue
+		}
 		spec := sch.spec()
 		if sch.Resume && spec.SessionID == "" {
 			s.markFired(sch, "", fmt.Errorf("job %s has no resumable session", jobID))
