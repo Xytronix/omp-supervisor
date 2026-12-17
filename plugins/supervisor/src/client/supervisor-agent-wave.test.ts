@@ -5,8 +5,8 @@ import { join } from "node:path";
 import supervisorAgent from "./supervisor-agent.extension.js";
 
 // `remote` spawn with `wave`: members of one wave in a session deliver together once the
-// last settles, in spawn order. Hook mode passes the wave to omp as deliveryGroup; external,
-// agent, job and fallback mode hold the delivery in the plugin tracker. Agent
+// last settles, in spawn order. Hook mode passes the wave to omp as deliveryGroup; agent,
+// job and fallback mode hold the delivery in the plugin tracker. Agent
 // (ctx.startAgent) and job (ctx.startAsyncJob) mode runs also cover the transcript, failures,
 // and a cancel versus the session ending.
 const originalFetch = globalThis.fetch;
@@ -33,7 +33,7 @@ const terminal = status => !["running", "queued", "pending", "starting"].include
 
 function harness(how, entries = []) {
   const retries = new Map(), recoveries = new Map(), deadlines = new Map();
-  const hooks = new Map(), timers = new Map(), sent = [], registered = [], completions = [], runs = [], replies = [], cancels = [], steers = [];
+  const hooks = new Map(), timers = new Map(), sent = [], registered = [], runs = [], replies = [], cancels = [], steers = [];
   const status = new Map(), reports = new Map(), events = new Map(), gates = new Map(), continuations = new Map();
   let next = 0, tool;
   const ctx = {
@@ -45,11 +45,6 @@ function harness(how, entries = []) {
     clearTimer: id => timers.delete(id),
   };
   if (how === "hook") ctx.asyncJobs = { register: (label, run, options) => { registered.push({ label, options }); return `bg_${registered.length}`; } };
-  if (how === "external") {
-    ctx.agents = {
-      registerExternal: spec => { registered.push(spec); return { id: `ext_${spec.execution.jobId}`, update() {}, complete: result => completions.push({ jobId: spec.execution.jobId, ...result }) }; },
-    };
-  }
   // ctx.startAgent and ctx.startAsyncJob start the run at once; abort(true) ends the session, abort(false) cancels.
   const startRun = run => {
     const controller = new AbortController();
@@ -120,7 +115,7 @@ function harness(how, entries = []) {
     }
   };
   return {
-    sent, registered, completions, status, reports, entries, spawn, pump, runs, replies, cancels, events, gates, steers, continuations, startRun,
+    sent, registered, status, reports, entries, spawn, pump, runs, replies, cancels, events, gates, steers, continuations, startRun,
     retries, recoveries, deadlines,
     finish: async (jobId, final = "done") => { status.set(jobId, final); await pump(); },
     cancel: jobId => tool.execute("call_cancel", { op: "cancel", to: jobId }, undefined, undefined, ctx),
@@ -257,31 +252,6 @@ test("fallback mode: a session restored mid-wave still groups the wave", async (
     await second.finish("sub_a");
     expect(second.sent.map(entry => ids(entry.message))).toEqual([["sub_a", "sub_b"]]);
   } finally { await second.stop(); }
-});
-
-test("external mode passes the wave as deliveryGroup and still holds completions for hosts that ignore it", async () => {
-  const h = harness("external");
-  try {
-    await h.start();
-    await h.spawn("a", "w1");
-    await h.spawn("b", "w1");
-    await h.spawn("c");
-    await h.spawn("d", "w2");
-    await h.spawn("e", "w2");
-    expect(h.registered.map(spec => spec.deliveryGroup)).toEqual(["w1", "w1", undefined, "w2", "w2"]);
-    expect("deliveryGroup" in h.registered[2]).toBe(false);
-    // This fake host ignores deliveryGroup, as omp builds without it do: the plugin's hold alone groups the wave.
-    await h.finish("sub_c");
-    expect(h.completions.map(entry => entry.jobId)).toEqual(["sub_c"]);
-    await h.finish("sub_b");
-    await h.finish("sub_e");
-    expect(h.completions.map(entry => entry.jobId)).toEqual(["sub_c"]);
-    await h.finish("sub_a", "failed");
-    expect(h.completions.map(entry => [entry.jobId, entry.status])).toEqual([["sub_c", "done"], ["sub_a", "failed"], ["sub_b", "done"]]);
-    await h.finish("sub_d", "canceled");
-    expect(h.completions.map(entry => [entry.jobId, entry.status]).slice(3)).toEqual([["sub_d", "cancelled"], ["sub_e", "done"]]);
-    expect(h.sent).toHaveLength(0);
-  } finally { await h.stop(); }
 });
 
 test("agent mode records the job's transcript, returns its report and fails a job that did not end done", async () => {

@@ -41,7 +41,7 @@ function harness({ nativeRemote = true, settings = {}, jobs = [], healthy = true
     hasUI: true, cwd: "/test", isIdle: () => true,
     sessionManager: { getSessionId: () => "sess-converge", getEntries: () => { entriesRead.push(1); return []; } },
     ui: { notify: (text, level) => notifications.push({ text, level }), setWidget: (...args) => widgets.push(args) },
-    agents: { registerExternal: () => { throw new Error("plugin tracker must stay off"); } },
+    startAgent: async () => { throw new Error("plugin tracker must stay off"); },
     asyncJobs: { register: () => { throw new Error("plugin tracker must stay off"); } },
     setTimeout: (fn, delay) => { const id = ++next; timers.set(id, { fn, delay }); return id; },
     setInterval: (fn, delay) => { const id = ++next; timers.set(id, { fn, delay }); return id; },

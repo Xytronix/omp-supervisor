@@ -69,7 +69,7 @@ function agentPromptSource(source) {
     return out;
 }
 
-const SUPERVISOR_PLUGIN_VERSION = "0.10.0";
+const SUPERVISOR_PLUGIN_VERSION = "0.10.1";
 const SUPERVISOR_RELEASE_REPO = "Xytronix/omp-supervisor";
 const DEFAULT_HUB_URL = "";
 const SUPERVISOR_PORT = Number.isSafeInteger(Number(process.env.SUPERVISOR_PORT)) && Number(process.env.SUPERVISOR_PORT) > 0 ? Number(process.env.SUPERVISOR_PORT) : 18200;
@@ -643,7 +643,7 @@ function messageDisplay(message) {
 function createJobFeed(jobId) {
     let inflight;
     const feed = {
-        jobId, cursor: 0, generation: 0, base: 0, bytes: 0, chunks: [], cache: undefined, display: [], liveText: "", seq: 0,
+        jobId, cursor: 0, display: [], liveText: "",
         status: "running", streamClosed: false, hasMore: false, captureError: "", missing: "", noLog: false,
         model: "", thinking: "", activity: "running", progress: "", messages: [],
     };
@@ -651,16 +651,9 @@ function createJobFeed(jobId) {
         feed.display.push(...lines);
         if (feed.display.length > DISPLAY_MAX_LINES) feed.display.splice(0, feed.display.length - DISPLAY_MAX_LINES);
     };
-    const append = (type, fields, timestamp = Date.now()) => {
-        const line = `${JSON.stringify({ type, id: `${jobId}:${feed.generation}:${feed.seq++}`, parentId: null, timestamp: new Date(timestamp).toISOString(), ...fields })}\n`;
-        feed.chunks.push(line);
-        feed.bytes += Buffer.byteLength(line, "utf8");
-        feed.cache = undefined;
-    };
     const observeModel = model => {
         if (!model || model === feed.model) return;
         feed.model = model;
-        append("model_change", { model });
         show([`[model ${model}]`]);
     };
     const observeThinking = level => {
@@ -670,9 +663,7 @@ function createJobFeed(jobId) {
         show([`[thinking ${value}]`]);
     };
     const reset = () => {
-        feed.generation++;
-        feed.base += feed.bytes + 1;
-        Object.assign(feed, { bytes: 0, chunks: [], cache: undefined, display: [], liveText: "", model: "", thinking: "", activity: "running", progress: "", messages: [] });
+        Object.assign(feed, { display: [], liveText: "", model: "", thinking: "", activity: "running", progress: "", messages: [] });
     };
     const project = event => {
         switch (event.type) {
@@ -705,7 +696,6 @@ function createJobFeed(jobId) {
                     if (line) feed.progress = line;
                 }
                 if (message.role !== "developer") feed.messages.push(message);
-                append("message", { message }, message.timestamp);
                 show(messageDisplay(message));
                 break;
             }
@@ -752,23 +742,11 @@ function createJobFeed(jobId) {
         return inflight;
     };
     feed.drained = () => isTerminalStatus(feed.status) && feed.streamClosed && !feed.hasMore;
-    feed.readTranscript = async fromByte => {
-        try {
-            await feed.pump();
-        } catch { }
-        if (feed.missing && feed.bytes === 0) return { text: "", newSize: feed.base, error: `The Supervisor no longer knows job ${jobId}: ${feed.missing}` };
-        const start = Number.isSafeInteger(fromByte) && fromByte >= 0 ? fromByte : 0;
-        const newSize = feed.base + feed.bytes;
-        const reset = start < feed.base || start > newSize;
-        feed.cache ??= Buffer.from(feed.chunks.join(""), "utf8");
-        const text = feed.cache.subarray(reset ? 0 : start - feed.base).toString("utf8");
-        return reset ? { text, newSize, reset: true } : { text, newSize };
-    };
     feed.view = () => (feed.liveText.trim() ? [...feed.display, ...feed.liveText.split("\n")] : feed.display);
     return feed;
 }
 
-const MECHANISMS = { external: "external agent", agent: "extension agent", hook: "async job hook", job: "extension job", fallback: "fallback poller" };
+const MECHANISMS = { agent: "extension agent", hook: "async job hook", job: "extension job", fallback: "fallback poller" };
 
 const completionStatus = status => (status === "done" ? "done" : /^cancel/.test(String(status)) ? "cancelled" : "failed");
 
@@ -783,8 +761,7 @@ function createJobTracker(pi) {
     const settled = new Set();
     const waves = new Map();
 
-    const mode = () => (typeof ctx?.agents?.registerExternal === "function" ? "external"
-        : typeof ctx?.startAgent === "function" ? "agent"
+    const mode = () => (typeof ctx?.startAgent === "function" ? "agent"
         : typeof ctx?.asyncJobs?.register === "function" ? "hook"
         : typeof ctx?.startAsyncJob === "function" ? "job"
         : "fallback");
@@ -825,7 +802,7 @@ function createJobTracker(pi) {
     };
 
     const stopTimerIfIdle = () => {
-        if (timer === undefined || [...jobs.values()].some(job => job.tracking === "external" || job.tracking === "fallback")) return;
+        if (timer === undefined || [...jobs.values()].some(job => job.tracking === "fallback")) return;
         ctx?.clearTimer?.(timer);
         timer = undefined;
     };
@@ -864,12 +841,6 @@ function createJobTracker(pi) {
     const emit = (job, delivery) => {
         if (delivery?.release) {
             delivery.release();
-            return undefined;
-        }
-        if (delivery?.complete) {
-            try {
-                job.handle.complete(delivery.complete);
-            } catch { }
             return undefined;
         }
         return delivery ? { job, text: delivery.text, status: delivery.status } : undefined;
@@ -1042,24 +1013,6 @@ function createJobTracker(pi) {
         hand(job, { text, status });
     };
 
-    const tickExternal = async job => {
-        const outcome = await observe(job);
-        const feed = feedFor(job.jobId);
-        const patch = { status: feed.activity === "idle" ? "idle" : "running" };
-        if (feed.progress) patch.progress = feed.progress;
-        if (feed.model) patch.model = feed.model;
-        if (feed.thinking) patch.thinking = feed.thinking;
-        const signature = JSON.stringify(patch);
-        if (signature !== job.lastPatch) {
-            job.lastPatch = signature;
-            try {
-                job.handle.update(patch);
-            } catch { }
-        }
-        if (!outcome || !settle(job, outcome.status)) return;
-        hand(job, { complete: { status: outcome.failed ? "failed" : completionStatus(outcome.status), text: outcome.text } });
-    };
-
     const pumpAll = async () => {
         if (pumping) return;
         pumping = true;
@@ -1067,8 +1020,7 @@ function createJobTracker(pi) {
             for (const job of [...jobs.values()]) {
                 if (!jobs.has(job.jobId)) continue;
                 try {
-                    if (job.tracking === "external") await tickExternal(job);
-                    else if (job.tracking === "fallback") {
+                    if (job.tracking === "fallback") {
                         const outcome = await observe(job);
                         if (outcome) deliver(job, outcome.text, outcome.status);
                     }
@@ -1093,11 +1045,6 @@ function createJobTracker(pi) {
         const res = await callSupervisorTool(resolveEndpoint(), tool, args, { timeoutMs: 30000 });
         if (!res.ok) throw new Error(`Supervisor ${tool} failed: ${res.error}`);
         return parseRecord(res.text) ?? {};
-    };
-
-    const cancelJob = async job => {
-        const res = await callSupervisorTool(resolveEndpoint(), "cancel", { job_id: job.jobId }, { timeoutMs: 15000 });
-        if (!res.ok) throw new Error(`Supervisor cancel failed: ${res.error}`);
     };
 
     const pollJob = job => {
@@ -1147,28 +1094,7 @@ function createJobTracker(pi) {
         known.set(job.jobId, job);
         jobs.set(job.jobId, job);
         const how = mode();
-        if (how === "external") {
-            try {
-                const execution = { backend: "supervisor", jobId: job.jobId };
-                if (job.machine) execution.machine = job.machine;
-                if (job.model) execution.model = job.model;
-                if (job.thinking) execution.thinking = job.thinking;
-                const spec = {
-                    label: job.name || job.jobId,
-                    execution,
-                    readTranscript: fromByte => feedFor(job.jobId).readTranscript(fromByte),
-                    steer: (text, steerMode) => steerJob(job, text, steerMode),
-                    cancel: () => cancelJob(job),
-                };
-                if (job.wave) spec.deliveryGroup = job.wave;
-                job.handle = ctx.agents.registerExternal(spec);
-                job.agentId = job.handle.id;
-                job.tracking = "external";
-                joinWave(job);
-                ensureTimer();
-                return;
-            } catch { }
-        } else if (how === "agent") {
+        if (how === "agent") {
             job.tracking = "agent";
             joinWave(job);
             return startAgentJob(job);
@@ -1507,7 +1433,7 @@ function createRemoteTool(pi, tracker, identity) {
                 const job = followed ?? await tracker.adopt({ jobId, name, machine, model, thinking, startedAt: Date.now(), ...(wave ? { wave } : {}) }, ctx);
                 const next = followed && !tracker.owns(jobId)
                     ? "This session already received its result; read it with op result instead of waiting."
-                    : job.tracking === "external" || job.tracking === "agent"
+                    : job.tracking === "agent"
                     ? `It runs as subagent ${job.agentId}: its result arrives on its own, so end your turn or call \`wait\` once nothing else is left.`
                     : job.tracking === "hook" || job.tracking === "job"
                         ? (ctx.hasUI ? "Its result arrives as a message on its own: end your turn once nothing else is left." : "Its result arrives as a message; once nothing else is left, call `wait` instead of polling.")
