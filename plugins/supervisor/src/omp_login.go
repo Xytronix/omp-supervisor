@@ -13,9 +13,11 @@ type ompVendorLogin struct {
 }
 
 var ompVendorLogins = map[string]ompVendorLogin{
-	"devin":       {provider: "devin", credType: brokerCredOAuth},
-	"factory":     {provider: "factory-droid", credType: brokerCredOAuth},
-	"kimi-agents": {provider: "moonshot", credType: brokerCredAPIKey},
+	"devin":         {provider: "devin", credType: brokerCredOAuth},
+	"factory":       {provider: "factory-droid", credType: brokerCredOAuth},
+	"kimi-agents":   {provider: "moonshot", credType: brokerCredAPIKey},
+	"gemini-agents": {provider: "google", credType: brokerCredAPIKey},
+	"antigravity":   {provider: "google-antigravity", credType: brokerCredOAuth},
 }
 
 type ompLogin struct {
@@ -127,6 +129,24 @@ func (l *ompLogin) remember(c brokerCredential) {
 		l.cache = map[int64]ompCachedLogin{}
 	}
 	l.cache[c.ID] = ompCachedLogin{cred: c, at: l.broker.now()}
+}
+
+// recover asks the broker for a fresh token after the vendor rejected the job's login.
+func (l *ompLogin) recover(ctx context.Context) error {
+	id := pinnedOmpLogin(ctx)
+	if id == 0 {
+		c, err := l.broker.access(ctx, l.credID, l.account)
+		if err != nil {
+			return err
+		}
+		id = c.ID
+	}
+	c, err := l.broker.refresh(ctx, id, true)
+	if err != nil {
+		return err
+	}
+	l.remember(c)
+	return nil
 }
 
 func (l *ompLogin) accounts(ctx context.Context) ([]map[string]any, error) {

@@ -25,6 +25,7 @@ type cloudFakeRequest struct {
 	Query  string
 	Header http.Header
 	Body   map[string]any
+	Raw    []byte
 }
 
 func newCloudFake(t *testing.T) (*cloudFake, *httptest.Server) {
@@ -36,7 +37,7 @@ func newCloudFake(t *testing.T) (*cloudFake, *httptest.Server) {
 			_ = json.Unmarshal(raw, &body)
 		}
 		f.mu.Lock()
-		f.requests = append(f.requests, cloudFakeRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Header: r.Header.Clone(), Body: body})
+		f.requests = append(f.requests, cloudFakeRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Header: r.Header.Clone(), Body: body, Raw: raw})
 		h := f.handlers[r.Method+" "+r.URL.Path]
 		f.mu.Unlock()
 		if h == nil {

@@ -105,6 +105,8 @@ var backendSpawnOptions = map[string][]string{
 	"amp":              {"project", "agent_mode", "orb_size", "orb_provider", "orb_sandbox", "space_id", "labels"},
 	"codegen":          {"repo_id", "agent_type"},
 	"kimi-agents":      {"repo", "repos", "branch", "mount_path", "github_token_env", "credential_id", "account"},
+	"gemini-agents":    {"agent", "environment", "repo", "repos", "sources", "network", "max_total_tokens", "credential_id", "account"},
+	"antigravity":      {"project", "new_project", "mode", "permission_preset", "credential_id", "account"},
 	"acp":              {},
 	"codex-app-server": {},
 	"grok-agent":       {},

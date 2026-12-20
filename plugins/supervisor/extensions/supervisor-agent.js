@@ -69,7 +69,7 @@ function agentPromptSource(source) {
     return out;
 }
 
-const SUPERVISOR_PLUGIN_VERSION = "0.10.1";
+const SUPERVISOR_PLUGIN_VERSION = "0.11.0";
 const SUPERVISOR_RELEASE_REPO = "Xytronix/omp-supervisor";
 const DEFAULT_HUB_URL = "";
 const SUPERVISOR_PORT = Number.isSafeInteger(Number(process.env.SUPERVISOR_PORT)) && Number(process.env.SUPERVISOR_PORT) > 0 ? Number(process.env.SUPERVISOR_PORT) : 18200;
@@ -1315,7 +1315,7 @@ function createRemoteTool(pi, tracker, identity) {
         maxTime: str("spawn/schedule: deadline such as 30m or 2h, default 6h; extend: new total limit from job start"),
         add: str("extend: time added to the current deadline, such as 2h"),
         sessionId: str("spawn: destination session to resume (on an agent backend machine: the vendor session to message); session: saved conversation to read"),
-        options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "spawn on an agent backend machine (machines shows its kind): devin options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env, max_acu_limit, platform; factory options environment, computer, session, keep, approval_policy (read-only, escalate, deny, approve), autonomy, reasoning_effort; acp, grok-agent and codex-app-server (self-hosted agent servers, configured in machines.json) take only cwd here, and model plus thinking (effort) through the usual params; cloud kinds such as cursor, grok-cloud, jules, copilot, openhands, ona, warp, amp, codegen and kimi-agents take repo or repos, branch or ref and the vendor keys that machines lists for them. Unknown keys are refused; the Supervisor's access policy may narrow the allowed keys" })),
+        options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "spawn on an agent backend machine (machines shows its kind): devin options such as repos, playbook_id, knowledge_ids, secret_ids, secret_env, max_acu_limit, platform; factory options environment, computer, session, keep, approval_policy (read-only, escalate, deny, approve), autonomy, reasoning_effort; acp, grok-agent and codex-app-server (self-hosted agent servers, configured in machines.json) take only cwd here, and model plus thinking (effort) through the usual params; cloud kinds such as cursor, grok-cloud, jules, copilot, openhands, ona, warp, amp, codegen and kimi-agents take repo or repos, branch or ref and the vendor keys that machines lists for them; gemini-agents takes agent, environment, repo or repos, sources, network and max_total_tokens; antigravity takes project, new_project, mode and permission_preset. Unknown keys are refused; the Supervisor's access policy may narrow the allowed keys" })),
         tools: Type.Optional(Type.Array(Type.String(), { description: "spawn: omp tool names the job may use (omp --tools); the access policy may cap it further" })),
         maxCost: str("spawn: USD budget for the job (omp --max-cost); omp hosts only"),
         inventory: str("machines with machine set to an agent backend: list one inventory (devin: sessions, playbooks, knowledge, secrets, snapshots, platform; factory: sessions, computers, environments; acp, grok-agent, codex-app-server: sessions, models, live); without it, the backend's modes and inventory kinds"),

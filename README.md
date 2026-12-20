@@ -224,7 +224,7 @@ The `--factory-computer` flag saves `factoryComputer` in `machines.json`, `--ssh
 
 ### Cloud agent backends
 
-Cloud backends need no vendor CLI on your machine or on the hub host at job time. Every cloud backend talks HTTPS directly from the hub host using credentials in its environment or key files, or, for `devin`, `factory`, and `kimi-agents`, the matching omp login (see [Credentials from omp logins](#credentials-from-omp-logins)).
+Cloud backends need no vendor CLI on your machine or on the hub host at job time. Every cloud backend talks HTTPS directly from the hub host using credentials in its environment or key files, or, for `devin`, `factory`, `kimi-agents`, `gemini-agents`, and `antigravity`, the matching omp login (see [Credentials from omp logins](#credentials-from-omp-logins)).
 
 Cloud backend jobs follow the same job contract: `remote` op `spawn` returns a `sub_` ID, and `status`, `events`, `result`, `steer`/`message`, `cancel`, `maxTime`, and completion delivery all work. The Supervisor polls the vendor API and writes transcript entries into the job's `events` log.
 
@@ -245,6 +245,8 @@ If you run `omp` with the omp auth broker, the Supervisor can use your omp login
 | `devin` | `devin` (also logins made with `devin-cli`, `devin-manual`, `devin-windsurf`) | OAuth login | No | `Bearer devin-session-token$<token>`; the organization comes from `GET /v3/self` per login |
 | `factory` | `factory-droid` | OAuth login | No | `Bearer <token>` plus `X-Factory-Org-Id` from the login (unless `FACTORY_ORG_ID` is set) |
 | `kimi-agents` | `moonshot` | API key | Yes, like `KIMI_API_KEY` | `Bearer <key>` |
+| `gemini-agents` | `google` | API key | Yes, like `GEMINI_API_KEY` | `x-goog-api-key: <key>` |
+| `antigravity` | `google-antigravity` (the omp-antigravity extension's login) | OAuth login | No | `Bearer <token>` with agy's client identity |
 
 - **Quota rule:** a subscription OAuth login spends plan quota, so it serves only a machine that has a `machines.json` entry (for example `{"devin": {"kind": "devin"}}`). A plain API key also enables the machine under its kind name while the broker holds one, the same way an environment key does. The broker answer for `machines` is cached for 30 seconds.
 - **Choosing a login:** `credential_id` or `account` (email, identity key, or account ID) in machine `options` pins one login; the same keys in spawn `options` pin it per job. Without either, the first login without an active block is used. The job records only the credential ID (`credential_id` in `status`), and every later poll, steer, result, and cancel uses that login. The `accounts` inventory lists the logins (IDs, email, account ID, blocked flag; never tokens).
@@ -313,6 +315,37 @@ Runs a job as a headless Droid turn through the Execute API (`https://api.factor
   - `deny`: denies every prompt.
   - `approve`: approves every prompt once (never persistent "always" choices).
 - **Output and inventories:** `status` and `result` carry `factory_session_id`, `factory_computer_id`, `session_url`, whether a fresh computer was kept or deleted, and `factoryCredits` usage when reported. If the elicitation API is disabled for your organization, the job notes it once and prompts must be answered in the Factory app. Inventories: `sessions`, `computers`, `environments`, plus `accounts` on an omp login.
+
+#### Gemini Managed Agents (`gemini-agents`)
+
+Runs Google's Antigravity agent (the agent harness behind the Antigravity IDE) through the Gemini API Interactions API (`https://generativelanguage.googleapis.com/v1beta`), as background interactions in a Linux sandbox environment. It uses a Gemini API key, never a Google account login. This kind was called `antigravity` before; that name now belongs to the account-based Remote Agents backend below.
+
+- **Credentials:** `GEMINI_AGENTS_API_KEY` or `GEMINI_AGENTS_API_KEY_FILE`, else `GEMINI_API_KEY` or `GEMINI_API_KEY_FILE` (files are re-read on every request), else an omp `google` API key from the auth broker. Optional `GEMINI_AGENTS_API_URL`, `GEMINI_AGENTS_POLL_INTERVAL` (default `10s`), and `GEMINI_AGENTS_API_REVISION` (`Api-Revision` header, default `2026-05-20`).
+- **Machine options (`machines.json`):** `api_key_env`, `api_key_file`, `base_url`, `poll_interval`, `api_revision`, `credential_id`, `account`.
+- **Spawn `options`:** `agent` (default `antigravity-preview-09-2026`, or the ID of a managed agent), `environment` (`remote` or an existing environment ID), `repo`/`repos` (GitHub `owner/repo` or a repository URL, cloned to `/workspace/<name>` in a new environment), `sources` (raw environment sources such as `inline` or `gcs`, passed through), `network` (egress allowlist or `"disabled"`, passed through), `max_total_tokens` (token budget per turn). The documented source format has no branch field, so ask for a branch in the prompt. `model` sets `agent_config.model`: `gemini-4-hydrogen` (default), `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.8-flash`, `gemini-3.6-flash`, or `gemini-3.5-flash-lite`. Managed agents keep the model they were created with and refuse `model`.
+- **Turns:** the job's `sessionId` is its latest interaction ID. `steer` on a finished job starts a follow-up interaction with `previous_interaction_id` in the same environment. A running interaction takes no input, so `steer` while it runs queues the text (`steerMode` `follow_up`) and the Supervisor sends it as the next turn when the current one ends. Spawning with `sessionId` continues that interaction the same way.
+- **Statuses:** `completed` ends the job as `done` with the final model output as its result. `incomplete` (token budget reached) and `requires_continuation` also end as `done`; `steer` (for example `continue`) resumes. `failed` ends as `error` with the API's error messages. `requires_action` (the agent called a custom function, which the Supervisor cannot answer) ends as `error` and names the calls in `pending_function_calls`. Status shows `environment_id`, and token usage adds up across turns.
+- **Cancel and deadlines:** `POST /interactions/{id}/cancel` stops the running interaction.
+- **Inventories:** `session` (one interaction with its transcript; the API cannot list interactions), `environments`, `agents`, `credentials` (metadata only), `models`, plus `accounts` on an omp key. Header values in network rules and MCP server tools and self-hosted environment keys are redacted.
+
+#### Antigravity Remote Agents (`antigravity`)
+
+> [!WARNING]
+> **Experimental. Likely to get your Google account banned.**
+> This backend signs in to Antigravity from a third-party tool, which is against Google's terms, and Google has suspended accounts for it. A ban also locks the account out of the official `agy` CLI. For API access with no account risk, use `gemini-agents` with a Gemini API key.
+
+Runs Antigravity Remote Agents, the cloud conversations behind `agy --remote-agent`, on the Antigravity plan of a Google account. It uses the omp `google-antigravity` login (from the omp-antigravity extension) and sends requests the way agy 1.6.1 does.
+
+- **Opt-in:** the machine exists only with a `machines.json` entry, for example `{"antigravity": {"kind": "antigravity"}}`; it never appears in `machines` from a login or token alone.
+- **Credentials:** the omp `google-antigravity` OAuth login from the auth broker (pinned with `credential_id` or `account`; a rejected token is refreshed through the broker once). Hosts without a broker can set `ANTIGRAVITY_ACCESS_TOKEN` or `ANTIGRAVITY_ACCESS_TOKEN_FILE` (a raw access token or agy's `antigravity-oauth-token` file, re-read on every request and never refreshed by the Supervisor). Optional `ANTIGRAVITY_API_URL` and `ANTIGRAVITY_POLL_INTERVAL` (default `10s`).
+- **Machine options (`machines.json`):** `project`, `mode`, `permission_preset` (defaults for every job), `access_token_file`, `base_url`, `poll_interval`, `credential_id`, `account`.
+- **Spawn arguments and options:** `model` takes a model ID from the `models` inventory (for example `gemini-helium-high`), its display name, or `default`; with `thinking`, `gemini-helium` plus `low` picks `gemini-helium-low`. `options` accepts `project` (project ID or title), `new_project` (a title, or `true` for the job title), `mode` (`default`, `accept-edits`, `plan`), `permission_preset` (`proceed-in-sandbox`, `always-proceed`), `credential_id`, and `account`. Without `project`, jobs use the project titled `Supervisor (<hub host>)`, created on first use the way agy creates `CLI Project (<host>)`. Repositories and other project resources are not set from the Supervisor; attach them to a project in the Antigravity app and name that project.
+- **Mode and preset:** without options, the account's remote settings apply. `plan` sends agy's `/plan` command with each message, and `default` asks before file edits unless the preset is `always-proceed`. An explicit `mode` or `permission_preset` is stored on the job's conversation as soon as it exists.
+- **Turns:** the job's `sessionId` is the conversation ID; spawning with `sessionId` (the full ID or the bare UUID agy prints) continues that conversation. A job first waits for the project's cloud environment to connect (status `starting environment`). `steer` sends a message right away, also into a running turn (`steerMode` `steer`); the job then ends when the conversation is idle after that message.
+- **Statuses:** an idle conversation ends the job as `done` with the last agent reply as its result, or as `error` with the last step's error. When a step waits for a permission or other prompt, the job ends as `done` with `pending_interaction` and the prompt named in its detail; the Supervisor cannot answer these prompts, so steer a message or answer it in the Antigravity app. `usage` reports tokens.
+- **Cancel and deadlines:** cancel the running turn the way agy's Escape does (`remote:cancelCascade`). The conversation stays.
+- **Inventories:** `projects`, `sessions` (conversations; `project` filters by project ID), `session` (one conversation with its transcript), `models` (with remaining quota), plus `accounts` on an omp login.
+
 
 #### Other cloud agents
 
@@ -611,7 +644,7 @@ Registrations persist under `<SUPERVISOR_DATA_DIR>/agents/`. Without a heartbeat
 | `SUPERVISOR_MCP_AUTH` | `auto` | Server | `/mcp` bearer gate: `auto` (required off loopback), `required`, or `off`. |
 | `SUPERVISOR_POLICY_FILE` | `~/.omp/supervisor/policy.json` | Server | Path to the access policy file. |
 | `SUPERVISOR_REMOTE_MACHINES_FILE` | `~/.omp/supervisor/machines.json` | Server, plugin | Path to the launch machines allowlist. |
-| `SUPERVISOR_AUTH_BROKER_URL`, `OMP_AUTH_BROKER_URL` | omp's `auth.broker.url`, else `http://127.0.0.1:8765` when a broker bearer exists | Server | omp auth broker serving omp logins to `devin`, `factory`, and `kimi-agents`. |
+| `SUPERVISOR_AUTH_BROKER_URL`, `OMP_AUTH_BROKER_URL` | omp's `auth.broker.url`, else `http://127.0.0.1:8765` when a broker bearer exists | Server | omp auth broker serving omp logins to `devin`, `factory`, `kimi-agents`, `gemini-agents`, and `antigravity`. |
 | `SUPERVISOR_AUTH_BROKER_TOKEN`, `OMP_AUTH_BROKER_TOKEN` | omp's `auth.broker.token` | Server | omp auth broker bearer token. |
 | `SUPERVISOR_AUTH_BROKER_TOKEN_FILE` | `~/.omp/auth-broker.token` | Server | File holding the omp auth broker bearer token. |
 | `SUPERVISOR_RPC_EXIT_GRACE_SECONDS` | `60` | Server | Seconds (`1..3600`) after stdin EOF before signaling an RPC child. |
@@ -663,6 +696,8 @@ Every key variable except `DEVIN_API_KEY` supports a `<VAR>_FILE` counterpart th
 | `amp` | `AMP_API_KEY`, `AMP_API_KEY_FILE` | `AMP_PROJECT`, `AMP_API_URL`, `AMP_POLL_INTERVAL` (`10s`) |
 | `codegen` | `CODEGEN_API_KEY`, `CODEGEN_API_KEY_FILE`, `CODEGEN_ORG_ID` | `CODEGEN_API_URL`, `CODEGEN_POLL_INTERVAL` (`15s`) |
 | `kimi-agents` | `KIMI_API_KEY`, `KIMI_API_KEY_FILE` (or an omp `moonshot` API key), `KIMI_AGENT_ID`, `KIMI_ENVIRONMENT_ID` | `KIMI_API_URL`, `KIMI_API_VERSION` (`2026-09-01-beta`), `KIMI_POLL_INTERVAL` (`10s`) |
+| `gemini-agents` | `GEMINI_AGENTS_API_KEY`, `GEMINI_AGENTS_API_KEY_FILE`, else `GEMINI_API_KEY`, `GEMINI_API_KEY_FILE` (or an omp `google` API key) | `GEMINI_AGENTS_API_URL`, `GEMINI_AGENTS_API_REVISION` (`2026-05-20`), `GEMINI_AGENTS_POLL_INTERVAL` (`10s`) |
+| `antigravity` | the omp `google-antigravity` login with a `machines.json` entry, or `ANTIGRAVITY_ACCESS_TOKEN`, `ANTIGRAVITY_ACCESS_TOKEN_FILE` | `ANTIGRAVITY_API_URL`, `ANTIGRAVITY_POLL_INTERVAL` (`10s`) |
 
 ### `machines.json` fields
 

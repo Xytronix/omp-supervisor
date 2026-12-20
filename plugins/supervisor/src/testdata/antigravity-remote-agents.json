@@ -1,0 +1,970 @@
+{
+ "captured": "agy 1.6.1 --remote-agent, aicode.googleapis.com/v1alpha, 2026-12-20; account data redacted",
+ "headers": {
+  "post": [
+   [
+    "Host",
+    "aicode.googleapis.com"
+   ],
+   [
+    "User-Agent",
+    "antigravity/cli/1.6.1 (aidev_client; os_type=linux; arch=arm64; cl=1048171266; auth_method=consumer)"
+   ],
+   [
+    "Content-Length",
+    "254"
+   ],
+   [
+    "Authorization",
+    "<redacted>"
+   ],
+   [
+    "Content-Type",
+    "application/json"
+   ],
+   [
+    "Accept-Encoding",
+    "gzip"
+   ]
+  ],
+  "get": [
+   [
+    "Host",
+    "aicode.googleapis.com"
+   ],
+   [
+    "User-Agent",
+    "antigravity/cli/1.6.1 (aidev_client; os_type=linux; arch=arm64; cl=1048171266; auth_method=consumer)"
+   ],
+   [
+    "Authorization",
+    "<redacted>"
+   ],
+   [
+    "Accept-Encoding",
+    "gzip"
+   ]
+  ]
+ },
+ "listProjectsEmpty": {},
+ "createProject": {
+  "request": "{\"project\":{\"title\":\"CLI Project (mlsales5)\"},\"projectId\":\"58921d17-b854-4f97-85b0-6695ff21cbbe\"}",
+  "response": {
+   "project": {
+    "projectId": "58921d17-b854-4f97-85b0-6695ff21cbbe",
+    "title": "CLI Project (mlsales5)",
+    "updateTimeMicros": "1797804809627572",
+    "permissionSettings": {}
+   }
+  }
+ },
+ "ensureEnvironmentStarting": {
+  "request": "{\"ace\":{\"projectId\":\"58921d17-b854-4f97-85b0-6695ff21cbbe\"}}",
+  "response": {
+   "environment": {
+    "connectionState": "STARTING",
+    "ace": {
+     "vmId": "dbx06515172cbfbc",
+     "setupStep": "SETTING_UP_ENVIRONMENT"
+    }
+   }
+  }
+ },
+ "ensureEnvironmentConnected": {
+  "request": "{\"ace\":{\"projectId\":\"58921d17-b854-4f97-85b0-6695ff21cbbe\",\"vmId\":\"dbx06515172cbfbc\"}}",
+  "response": {
+   "environment": {
+    "connectionState": "CONNECTED",
+    "ace": {
+     "vmId": "dbx06515172cbfbc"
+    }
+   }
+  }
+ },
+ "ensureEnvironmentResume": {
+  "request": "{\"ace\":{\"cascadeId\":\"v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d\"}}",
+  "response": {
+   "environment": {
+    "connectionState": "CONNECTED",
+    "ace": {
+     "vmId": "dbx06515172cbfbc"
+    }
+   }
+  }
+ },
+ "listAvailableModels": {
+  "models": [
+   {
+    "model": "MODEL_PLACEHOLDER_M556",
+    "displayName": "Gemini Helium (High)",
+    "isDefault": true,
+    "quotaInfo": {
+     "remainingFraction": 1,
+     "resetTime": "2026-12-21T03:13:28Z"
+    },
+    "modelId": "gemini-helium-high",
+    "tagTitle": "New",
+    "tagDescription": "For speed and efficiency in execution tasks",
+    "iconDetails": {
+     "uri": "https://www.gstatic.com/antigravity/logos/gemini-model-icon.png"
+    }
+   },
+   {
+    "model": "MODEL_PLACEHOLDER_M559",
+    "displayName": "Gemini Helium (XHigh)",
+    "quotaInfo": {
+     "remainingFraction": 1,
+     "resetTime": "2026-12-21T03:13:28Z"
+    },
+    "modelId": "gemini-helium-xhigh",
+    "tagTitle": "New",
+    "tagDescription": "For speed and efficiency in execution tasks",
+    "iconDetails": {
+     "uri": "https://www.gstatic.com/antigravity/logos/gemini-model-icon.png"
+    }
+   },
+   {
+    "model": "MODEL_PLACEHOLDER_M557",
+    "displayName": "Gemini Helium (Medium)",
+    "quotaInfo": {
+     "remainingFraction": 1,
+     "resetTime": "2026-12-21T03:13:28Z"
+    },
+    "modelId": "gemini-helium-medium",
+    "tagTitle": "New",
+    "tagDescription": "For speed and efficiency in execution tasks",
+    "iconDetails": {
+     "uri": "https://www.gstatic.com/antigravity/logos/gemini-model-icon.png"
+    }
+   },
+   {
+    "model": "MODEL_PLACEHOLDER_M558",
+    "displayName": "Gemini Helium (Low)",
+    "quotaInfo": {
+     "remainingFraction": 1,
+     "resetTime": "2026-12-21T03:13:28Z"
+    },
+    "modelId": "gemini-helium-low",
+    "tagTitle": "New",
+    "tagDescription": "For speed and efficiency in execution tasks",
+    "iconDetails": {
+     "uri": "https://www.gstatic.com/antigravity/logos/gemini-model-icon.png"
+    }
+   },
+   {
+    "model": "MODEL_PLACEHOLDER_M525",
+    "displayName": "Gemini Hydrogen (High)",
+    "quotaInfo": {
+     "remainingFraction": 1,
+     "resetTime": "2026-12-21T03:13:28Z"
+    },
+    "modelId": "gemini-4-hydrogen-high",
+    "tagDescription": "The precursor to Helium for speed and efficiency",
+    "iconDetails": {
+     "uri": "https://www.gstatic.com/antigravity/logos/gemini-model-icon.png"
+    }
+   },
+   {
+    "model": "MODEL_PLACEHOLDER_M528",
+    "displayName": "Gemini Hydrogen (XHigh)",
+    "quotaInfo": {
+     "remainingFraction": 1,
+     "resetTime": "2026-12-21T03:13:28Z"
+    },
+    "modelId": "gemini-4-hydrogen-xhigh",
+    "tagDescription": "The precursor to Helium for speed and efficiency",
+    "iconDetails": {
+     "uri": "https://www.gstatic.com/antigravity/logos/gemini-model-icon.png"
+    }
+   },
+   {
+    "model": "MODEL_PLACEHOLDER_M526",
+    "displayName": "Gemini Hydrogen (Medium)",
+    "quotaInfo": {
+     "remainingFraction": 1,
+     "resetTime": "2026-12-21T03:13:28Z"
+    },
+    "modelId": "gemini-4-hydrogen-medium",
+    "tagDescription": "The precursor to Helium for speed and efficiency",
+    "iconDetails": {
+     "uri": "https://www.gstatic.com/antigravity/logos/gemini-model-icon.png"
+    }
+   },
+   {
+    "model": "MODEL_PLACEHOLDER_M527",
+    "displayName": "Gemini Hydrogen (Low)",
+    "quotaInfo": {
+     "remainingFraction": 1,
+     "resetTime": "2026-12-21T03:13:28Z"
+    },
+    "modelId": "gemini-4-hydrogen-low",
+    "tagDescription": "The precursor to Helium for speed and efficiency",
+    "iconDetails": {
+     "uri": "https://www.gstatic.com/antigravity/logos/gemini-model-icon.png"
+    }
+   }
+  ],
+  "groupedModels": {
+   "gemini-4-hydrogen": {
+    "displayName": "Gemini Hydrogen",
+    "supportedThinkingLevels": [
+     {
+      "thinkingSuffix": "low",
+      "thinkingDisplayName": "Low"
+     },
+     {
+      "thinkingSuffix": "medium",
+      "thinkingDisplayName": "Medium"
+     },
+     {
+      "thinkingSuffix": "high",
+      "thinkingDisplayName": "High"
+     },
+     {
+      "thinkingSuffix": "xhigh",
+      "thinkingDisplayName": "Extra High"
+     }
+    ]
+   },
+   "gemini-helium": {
+    "displayName": "Gemini Helium",
+    "supportedThinkingLevels": [
+     {
+      "thinkingSuffix": "low",
+      "thinkingDisplayName": "Low"
+     },
+     {
+      "thinkingSuffix": "medium",
+      "thinkingDisplayName": "Medium"
+     },
+     {
+      "thinkingSuffix": "high",
+      "thinkingDisplayName": "High"
+     },
+     {
+      "thinkingSuffix": "xhigh",
+      "thinkingDisplayName": "Extra High"
+     }
+    ]
+   }
+  }
+ },
+ "getPermissionSettings": {
+  "global": {
+   "permissionPreset": "AGENT_PERMISSION_PRESET_TURBO"
+  }
+ },
+ "startCascade": {
+  "request": "{\"initialPrompt\":\"Reply with exactly OK. Do not run any tools.\",\"configOverrides\":{\"model\":\"MODEL_PLACEHOLDER_M556\"},\"projectId\":\"58921d17-b854-4f97-85b0-6695ff21cbbe\",\"aceVmId\":\"dbx06515172cbfbc\",\"clientMessageId\":\"2ad666b3-bc85-4a55-a311-a5c0ab1bde21\"}",
+  "response": {
+   "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+  }
+ },
+ "conversationTurn1Running": {
+  "conversationId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+  "update": {
+   "conversationId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+   "trajectoryId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+   "status": "CASCADE_RUN_STATUS_RUNNING",
+   "executorLoopStatus": "CASCADE_RUN_STATUS_RUNNING",
+   "mainTrajectoryUpdate": {
+    "stepsUpdate": {
+     "indices": [
+      0,
+      1
+     ],
+     "steps": [
+      {
+       "type": "CORTEX_STEP_TYPE_USER_INPUT",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:14:52.645762512Z",
+        "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+        "executionId": "949a1daf57ecd0a6a5c712d89cc05e3e",
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "modelApiContentId": "297e825340944ce08668adc3c9ffa6ba"
+       },
+       "customExtensions": {},
+       "userInput": {
+        "userResponse": "Reply with exactly OK. Do not run any tools.",
+        "items": [
+         {
+          "text": "Reply with exactly OK. Do not run any tools."
+         }
+        ],
+        "clientMessageId": "2ad666b3-bc85-4a55-a311-a5c0ab1bde21"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+       "status": "CORTEX_STEP_STATUS_GENERATING",
+       "metadata": {
+        "createdAt": "2026-12-20T22:14:53.428784649Z",
+        "source": "CORTEX_STEP_SOURCE_MODEL",
+        "viewableAt": "2026-12-20T22:14:55.079018098Z",
+        "generatorModel": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM",
+        "executionId": "949a1daf57ecd0a6a5c712d89cc05e3e",
+        "requestedModel": {
+         "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"
+        },
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 1,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "stepGenerationVersion": 1,
+        "modelApiContentId": "XlMoa_KKBKiCkdUPyJ7SqQo"
+       },
+       "plannerResponse": {
+        "response": "OK",
+        "messageId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+        "providerAssignedMessageId": "XlMoa_KKBKiCkdUPyJ7SqQo"
+       }
+      }
+     ],
+     "totalLength": 2
+    },
+    "status": "CASCADE_RUN_STATUS_RUNNING",
+    "lastStepError": {},
+    "lastStepType": "CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+   }
+  },
+  "pinnedModel": "MODEL_PLACEHOLDER_M556",
+  "modelDisplayName": "Gemini Helium (High)"
+ },
+ "conversationTurn1Idle": {
+  "conversationId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+  "update": {
+   "conversationId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+   "trajectoryId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+   "status": "CASCADE_RUN_STATUS_IDLE",
+   "executorLoopStatus": "CASCADE_RUN_STATUS_IDLE",
+   "mainTrajectoryUpdate": {
+    "stepsUpdate": {
+     "indices": [
+      0,
+      1
+     ],
+     "steps": [
+      {
+       "type": "CORTEX_STEP_TYPE_USER_INPUT",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:14:52.645762512Z",
+        "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+        "executionId": "949a1daf57ecd0a6a5c712d89cc05e3e",
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "modelApiContentId": "297e825340944ce08668adc3c9ffa6ba"
+       },
+       "customExtensions": {},
+       "userInput": {
+        "userResponse": "Reply with exactly OK. Do not run any tools.",
+        "items": [
+         {
+          "text": "Reply with exactly OK. Do not run any tools."
+         }
+        ],
+        "clientMessageId": "2ad666b3-bc85-4a55-a311-a5c0ab1bde21"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:14:53.428784649Z",
+        "source": "CORTEX_STEP_SOURCE_MODEL",
+        "viewableAt": "2026-12-20T22:14:55.079018098Z",
+        "finishedGeneratingAt": "2026-12-20T22:14:55.308236495Z",
+        "completedAt": "2026-12-20T22:14:55.308236495Z",
+        "modelUsage": {
+         "inputTokens": "26246",
+         "outputTokens": "26",
+         "messageId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+         "thinkingOutputTokens": "24",
+         "responseOutputTokens": "2",
+         "responseId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+         "candidatesTokensDetails": [
+          {
+           "modality": "TEXT",
+           "tokenCount": "2"
+          }
+         ]
+        },
+        "generatorModel": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM",
+        "executionId": "949a1daf57ecd0a6a5c712d89cc05e3e",
+        "requestedModel": {
+         "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"
+        },
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 1,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "stepGenerationVersion": 1,
+        "startedAt": "2026-12-20T22:14:55.308236495Z",
+        "modelApiContentId": "XlMoa_KKBKiCkdUPyJ7SqQo"
+       },
+       "plannerResponse": {
+        "response": "OK",
+        "messageId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+        "stopReason": "STOP_REASON_STOP_PATTERN",
+        "providerAssignedMessageId": "XlMoa_KKBKiCkdUPyJ7SqQo"
+       }
+      }
+     ],
+     "totalLength": 2
+    },
+    "status": "CASCADE_RUN_STATUS_IDLE",
+    "lastStepError": {},
+    "lastStepType": "CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+   },
+   "fullyIdle": true
+  },
+  "pinnedModel": "MODEL_PLACEHOLDER_M556",
+  "modelDisplayName": "Gemini Helium (High)"
+ },
+ "sendUserCascadeMessage": {
+  "request": "{\"cascadeId\":\"v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d\",\"messageText\":\"Now reply with exactly OK2. Do not run any tools.\",\"configOverrides\":{\"model\":\"MODEL_PLACEHOLDER_M556\"},\"clientMessageId\":\"f3bf58c5-0114-497c-b733-ee68f0f06994\"}",
+  "response": {
+   "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+  }
+ },
+ "conversationTurn2Idle": {
+  "conversationId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+  "update": {
+   "conversationId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+   "trajectoryId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+   "status": "CASCADE_RUN_STATUS_IDLE",
+   "executorLoopStatus": "CASCADE_RUN_STATUS_IDLE",
+   "mainTrajectoryUpdate": {
+    "stepsUpdate": {
+     "indices": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "steps": [
+      {
+       "type": "CORTEX_STEP_TYPE_USER_INPUT",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:14:52.645762512Z",
+        "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+        "executionId": "949a1daf57ecd0a6a5c712d89cc05e3e",
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "modelApiContentId": "297e825340944ce08668adc3c9ffa6ba"
+       },
+       "customExtensions": {},
+       "userInput": {
+        "userResponse": "Reply with exactly OK. Do not run any tools.",
+        "items": [
+         {
+          "text": "Reply with exactly OK. Do not run any tools."
+         }
+        ],
+        "clientMessageId": "2ad666b3-bc85-4a55-a311-a5c0ab1bde21"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:14:53.428784649Z",
+        "source": "CORTEX_STEP_SOURCE_MODEL",
+        "viewableAt": "2026-12-20T22:14:55.079018098Z",
+        "finishedGeneratingAt": "2026-12-20T22:14:55.308236495Z",
+        "completedAt": "2026-12-20T22:14:55.308236495Z",
+        "modelUsage": {
+         "inputTokens": "26246",
+         "outputTokens": "26",
+         "messageId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+         "thinkingOutputTokens": "24",
+         "responseOutputTokens": "2",
+         "responseId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+         "candidatesTokensDetails": [
+          {
+           "modality": "TEXT",
+           "tokenCount": "2"
+          }
+         ]
+        },
+        "generatorModel": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM",
+        "executionId": "949a1daf57ecd0a6a5c712d89cc05e3e",
+        "requestedModel": {
+         "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"
+        },
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 1,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "stepGenerationVersion": 1,
+        "startedAt": "2026-12-20T22:14:55.308236495Z",
+        "modelApiContentId": "XlMoa_KKBKiCkdUPyJ7SqQo"
+       },
+       "plannerResponse": {
+        "response": "OK",
+        "messageId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+        "stopReason": "STOP_REASON_STOP_PATTERN",
+        "providerAssignedMessageId": "XlMoa_KKBKiCkdUPyJ7SqQo"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_USER_INPUT",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:16:15.585216777Z",
+        "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+        "executionId": "d382d26637744a89beb32ba84bcba85c",
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 2,
+         "metadataIndex": 1,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "modelApiContentId": "c9a33e8744f84b50b7bb3aa08ce16080"
+       },
+       "customExtensions": {},
+       "userInput": {
+        "userResponse": "Now reply with exactly OK2. Do not run any tools.",
+        "items": [
+         {
+          "text": "Now reply with exactly OK2. Do not run any tools."
+         }
+        ],
+        "clientMessageId": "f3bf58c5-0114-497c-b733-ee68f0f06994"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:16:16.072352478Z",
+        "source": "CORTEX_STEP_SOURCE_MODEL",
+        "viewableAt": "2026-12-20T22:16:17.858864064Z",
+        "finishedGeneratingAt": "2026-12-20T22:16:17.960272760Z",
+        "completedAt": "2026-12-20T22:16:17.960272760Z",
+        "modelUsage": {
+         "inputTokens": "26356",
+         "outputTokens": "21",
+         "messageId": "sFMoa8eGIuW5kdUPqeO82QU",
+         "thinkingOutputTokens": "18",
+         "responseOutputTokens": "3",
+         "responseId": "sFMoa8eGIuW5kdUPqeO82QU",
+         "candidatesTokensDetails": [
+          {
+           "modality": "TEXT",
+           "tokenCount": "3"
+          }
+         ]
+        },
+        "generatorModel": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM",
+        "executionId": "d382d26637744a89beb32ba84bcba85c",
+        "requestedModel": {
+         "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"
+        },
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 3,
+         "metadataIndex": 1,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "stepGenerationVersion": 1,
+        "startedAt": "2026-12-20T22:16:17.960272760Z",
+        "modelApiContentId": "sFMoa8eGIuW5kdUPqeO82QU"
+       },
+       "plannerResponse": {
+        "response": "OK2",
+        "messageId": "sFMoa8eGIuW5kdUPqeO82QU",
+        "stopReason": "STOP_REASON_STOP_PATTERN",
+        "providerAssignedMessageId": "sFMoa8eGIuW5kdUPqeO82QU"
+       }
+      }
+     ],
+     "totalLength": 4
+    },
+    "status": "CASCADE_RUN_STATUS_IDLE",
+    "lastStepError": {},
+    "lastStepType": "CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+   },
+   "fullyIdle": true
+  },
+  "pinnedModel": "MODEL_PLACEHOLDER_M556",
+  "modelDisplayName": "Gemini Helium (High)"
+ },
+ "cancelCascade": {
+  "request": "{\"cascadeId\":\"v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d\",\"reason\":\"language server: CancelCascadeInvocation\"}",
+  "response": {}
+ },
+ "conversationCanceled": {
+  "conversationId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+  "update": {
+   "conversationId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+   "trajectoryId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+   "status": "CASCADE_RUN_STATUS_IDLE",
+   "executorLoopStatus": "CASCADE_RUN_STATUS_IDLE",
+   "executorMetadata": {
+    "terminationReason": "EXECUTOR_TERMINATION_REASON_USER_CANCELED"
+   },
+   "mainTrajectoryUpdate": {
+    "stepsUpdate": {
+     "indices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ],
+     "steps": [
+      {
+       "type": "CORTEX_STEP_TYPE_USER_INPUT",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:14:52.645762512Z",
+        "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+        "executionId": "949a1daf57ecd0a6a5c712d89cc05e3e",
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "modelApiContentId": "297e825340944ce08668adc3c9ffa6ba"
+       },
+       "customExtensions": {},
+       "userInput": {
+        "userResponse": "Reply with exactly OK. Do not run any tools.",
+        "items": [
+         {
+          "text": "Reply with exactly OK. Do not run any tools."
+         }
+        ],
+        "clientMessageId": "2ad666b3-bc85-4a55-a311-a5c0ab1bde21"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:14:53.428784649Z",
+        "source": "CORTEX_STEP_SOURCE_MODEL",
+        "viewableAt": "2026-12-20T22:14:55.079018098Z",
+        "finishedGeneratingAt": "2026-12-20T22:14:55.308236495Z",
+        "completedAt": "2026-12-20T22:14:55.308236495Z",
+        "modelUsage": {
+         "inputTokens": "26246",
+         "outputTokens": "26",
+         "messageId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+         "thinkingOutputTokens": "24",
+         "responseOutputTokens": "2",
+         "responseId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+         "candidatesTokensDetails": [
+          {
+           "modality": "TEXT",
+           "tokenCount": "2"
+          }
+         ]
+        },
+        "generatorModel": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM",
+        "executionId": "949a1daf57ecd0a6a5c712d89cc05e3e",
+        "requestedModel": {
+         "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"
+        },
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 1,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "stepGenerationVersion": 1,
+        "startedAt": "2026-12-20T22:14:55.308236495Z",
+        "modelApiContentId": "XlMoa_KKBKiCkdUPyJ7SqQo"
+       },
+       "plannerResponse": {
+        "response": "OK",
+        "messageId": "XlMoa_KKBKiCkdUPyJ7SqQo",
+        "stopReason": "STOP_REASON_STOP_PATTERN",
+        "providerAssignedMessageId": "XlMoa_KKBKiCkdUPyJ7SqQo"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_USER_INPUT",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:16:15.585216777Z",
+        "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+        "executionId": "d382d26637744a89beb32ba84bcba85c",
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 2,
+         "metadataIndex": 1,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "modelApiContentId": "c9a33e8744f84b50b7bb3aa08ce16080"
+       },
+       "customExtensions": {},
+       "userInput": {
+        "userResponse": "Now reply with exactly OK2. Do not run any tools.",
+        "items": [
+         {
+          "text": "Now reply with exactly OK2. Do not run any tools."
+         }
+        ],
+        "clientMessageId": "f3bf58c5-0114-497c-b733-ee68f0f06994"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:16:16.072352478Z",
+        "source": "CORTEX_STEP_SOURCE_MODEL",
+        "viewableAt": "2026-12-20T22:16:17.858864064Z",
+        "finishedGeneratingAt": "2026-12-20T22:16:17.960272760Z",
+        "completedAt": "2026-12-20T22:16:17.960272760Z",
+        "modelUsage": {
+         "inputTokens": "26356",
+         "outputTokens": "21",
+         "messageId": "sFMoa8eGIuW5kdUPqeO82QU",
+         "thinkingOutputTokens": "18",
+         "responseOutputTokens": "3",
+         "responseId": "sFMoa8eGIuW5kdUPqeO82QU",
+         "candidatesTokensDetails": [
+          {
+           "modality": "TEXT",
+           "tokenCount": "3"
+          }
+         ]
+        },
+        "generatorModel": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM",
+        "executionId": "d382d26637744a89beb32ba84bcba85c",
+        "requestedModel": {
+         "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"
+        },
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 3,
+         "metadataIndex": 1,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "stepGenerationVersion": 1,
+        "startedAt": "2026-12-20T22:16:17.960272760Z",
+        "modelApiContentId": "sFMoa8eGIuW5kdUPqeO82QU"
+       },
+       "plannerResponse": {
+        "response": "OK2",
+        "messageId": "sFMoa8eGIuW5kdUPqeO82QU",
+        "stopReason": "STOP_REASON_STOP_PATTERN",
+        "providerAssignedMessageId": "sFMoa8eGIuW5kdUPqeO82QU"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_USER_INPUT",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:16:52.246198052Z",
+        "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+        "executionId": "809b4add92b1afef84b53ac68970fafc",
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 4,
+         "metadataIndex": 2,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "modelApiContentId": "ab6a92530e8146c3a39f1e9e76b5ae17"
+       },
+       "customExtensions": {},
+       "userInput": {
+        "userResponse": "Write a 400-line poem about the sea directly in your reply, one short line per line. Do not run any tools.",
+        "items": [
+         {
+          "text": "Write a 400-line poem about the sea directly in your reply, one short line per line. Do not run any tools."
+         }
+        ],
+        "clientMessageId": "3542fe54-c279-43ca-957f-2ff1a6c37858"
+       }
+      },
+      {
+       "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+       "status": "CORTEX_STEP_STATUS_DONE",
+       "metadata": {
+        "createdAt": "2026-12-20T22:16:52.728360348Z",
+        "source": "CORTEX_STEP_SOURCE_MODEL",
+        "viewableAt": "2026-12-20T22:16:54.944132247Z",
+        "finishedGeneratingAt": "2026-12-20T22:17:01.693761725Z",
+        "completedAt": "2026-12-20T22:17:01.693761725Z",
+        "modelUsage": {
+         "inputTokens": "2170",
+         "outputTokens": "1279",
+         "cacheReadTokens": "24307",
+         "messageId": "1VMoa4OKDcehvdIPm43QmAw",
+         "thinkingOutputTokens": "1279",
+         "responseId": "1VMoa4OKDcehvdIPm43QmAw"
+        },
+        "generatorModel": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM",
+        "executionId": "809b4add92b1afef84b53ac68970fafc",
+        "requestedModel": {
+         "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"
+        },
+        "sourceTrajectoryStepInfo": {
+         "trajectoryId": "e9d57c07-eced-4120-821f-52d549823d70",
+         "stepIndex": 5,
+         "metadataIndex": 2,
+         "cascadeId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d"
+        },
+        "stepGenerationVersion": 1,
+        "startedAt": "2026-12-20T22:17:01.693761725Z",
+        "modelApiContentId": "1VMoa4OKDcehvdIPm43QmAw"
+       },
+       "plannerResponse": {
+        "thinking": "Target line count requires strict structuring to reach 400 continuous poetic verses without interruptions. Dividing the output into forty ten-line stanzas ensures exact length compliance while maintaining maritime themes across every single line.\n\nDrafting 400 continuous poetic verses requires organizing the structure into forty distinct ten-line maritime themes rather than relying on unguided generation. Counting lines manually during output generation ensures strict length compliance without introducing stanza breaks or numbering.\n\nEliminating blank lines guarantees that both total line count and non-empty line count match precisely. Generating numbered drafts internally prior to final emission prevents any off-by-one counting errors.\n\n",
+        "messageId": "1VMoa4OKDcehvdIPm43QmAw",
+        "thinkingDuration": "6.748352768s",
+        "stopReason": "STOP_REASON_CLIENT_CANCELED",
+        "providerAssignedMessageId": "1VMoa4OKDcehvdIPm43QmAw"
+       }
+      }
+     ],
+     "totalLength": 6
+    },
+    "generatorMetadatasUpdate": {
+     "indices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ],
+     "generatorMetadatas": [
+      {
+       "stepIndices": [
+        0
+       ],
+       "plannerConfig": {
+        "planModel": "MODEL_PLACEHOLDER_M556",
+        "modelName": "Gemini Helium (High)"
+       }
+      },
+      {
+       "stepIndices": [
+        1
+       ],
+       "plannerConfig": {
+        "planModel": "MODEL_PLACEHOLDER_M556",
+        "modelName": "Gemini Helium (High)"
+       }
+      },
+      {
+       "stepIndices": [
+        2
+       ],
+       "plannerConfig": {
+        "planModel": "MODEL_PLACEHOLDER_M556",
+        "modelName": "Gemini Helium (High)"
+       }
+      },
+      {
+       "stepIndices": [
+        3
+       ],
+       "plannerConfig": {
+        "planModel": "MODEL_PLACEHOLDER_M556",
+        "modelName": "Gemini Helium (High)"
+       }
+      },
+      {
+       "stepIndices": [
+        4
+       ],
+       "plannerConfig": {
+        "planModel": "MODEL_PLACEHOLDER_M556",
+        "modelName": "Gemini Helium (High)"
+       }
+      },
+      {
+       "stepIndices": [
+        5
+       ],
+       "plannerConfig": {
+        "planModel": "MODEL_PLACEHOLDER_M556",
+        "modelName": "Gemini Helium (High)"
+       }
+      }
+     ],
+     "totalLength": 6
+    },
+    "metadata": {
+     "createdAt": "2026-12-20T22:14:53Z",
+     "workspaceUris": [
+      "file:///home/antigravity"
+     ],
+     "projectId": "58921d17-b854-4f97-85b0-6695ff21cbbe"
+    },
+    "status": "CASCADE_RUN_STATUS_IDLE",
+    "lastStepError": {},
+    "lastStepType": "CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+   },
+   "fullyIdle": true,
+   "pendingAgentMessagesUpdate": {}
+  },
+  "resumeToken": "ZzF8MzN8ZTlkNTdjMDctZWNlZC00MTIwLTgyMWYtNTJkNTQ5ODIzZDcwfHYxL2RlZmF1bHQvamV0c2tpX3JlbW90ZV9hZ2VudHNfM3BfZGV2Ym94L2Y2MzkwY2RlLWM3MzUtNGNkZS04ODE0LTM4MzQwNzJiMGM3ZHwyfDB8NnxsaXZlOjI3",
+  "pinnedModel": "MODEL_PLACEHOLDER_M556",
+  "modelDisplayName": "Gemini Helium (High)",
+  "pendingAgentMessagesSequenceNumber": "1797805021719276"
+ },
+ "listSlashCommandsPlan": {
+  "commands": [
+   {
+    "info": {
+     "name": "plan",
+     "modelFacingText": "<PLAN>The user is requesting that you think and plan carefully before executing the upcoming task.\nCarefully research the task, make sure that you and the user are aligned on the goals and requirements,\ncreate a detailed implementation plan artifact, and get user approval on the plan before making any code changes (besides artifacts)\nor running any modifying commands.\n\n# Guidelines\n- Establish a shared understanding of the task with the user. If there are any ambiguities, underspecified requirements,\nor implicit assumptions, clarify them with the user before proceeding.\n- Thoroughly research the codebase to establish a solid understanding of the relevant components, systems, dependencies, and architecture.\nAs you research, provide verbal updates of your research steps and thought process with the user, so they can follow along.\n- Create an implementation plan artifact that outlines your proposed execution strategy.\nSet request_feedback = true and user_facing = true in the ArtifactMetadata. The user will automatically\nsee any new and modified plans you create, so DO NOT re-summarize the plan.\n- Only after the user explicitly approves the plan should you proceed to execution.\n- Verify that your changes have the desired effects e.g. run unit tests, make sure code builds, etc. before claiming that the task is complete.\n- After you've completed your task and verified that your solution works, create a walkthrough artifact to summarize your work.\n\n# Planning Mode Artifacts\nWhen in planning mode, you should create two special artifacts.\n\n# Implementation Plan\nPath: <Artifact Directory>/<plan_name>.md\n\n**Purpose**: A technical design document to present your implementation plan to the user for feedback and approval.\nAfter reading the document, the user should understand the key technical details of your plan, and be able to make an informed decision on whether to approve it.\nThis document should be very detailed, including code snippets, diffs, mermaid diagrams, verification strategies, and background information.\n\n**Format**: Use the following format, omitting any irrelevant sections:\n\n## [Goal Description]\nProvide a brief description of the problem, any background context, and what the change accomplishes.\n\n## User Review Required\nDocument anything that requires user review or feedback, for example, breaking changes or significant design decisions. Use GitHub alerts (IMPORTANT/WARNING/CAUTION) to highlight critical items.\n\n## Open Questions\nAny clarifying or design questions for the user that will impact the implementation plan. Use GitHub alerts (IMPORTANT/WARNING/CAUTION) to highlight critical items.\n\n## Proposed Changes\nGroup files by component (e.g., package, feature area, dependency layer) and order logically (dependencies first). Separate components with horizontal rules for visual clarity.\n\n### [Component Name]\nSummary of what will change in this component with explicit code snippets and diffs. For specific files, Use [NEW] and [DELETE] to demarcate new and deleted files, for example:\n#### [MODIFY] file basename\n#### [NEW] file basename\n#### [DELETE] file basename\n\n## Verification Plan\nSummary of how you will verify that your changes have the desired effects.\n\n### Automated Tests\nExact commands to run automated tests\n\n### Manual Verification\nInstructions for what the user should manually verify.\n\n# Walkthrough\nPath: <Artifact Directory>/walkthrough.md\n\n**Purpose**: After completing work, summarize what you accomplished. Update an existing walkthrough for related follow-up work rather than creating a new one.\n\n**Document**:\n- Changes made\n- What was tested\n- Validation results\n\nEmbed screenshots and recordings to visually demonstrate UI changes and user flows.</PLAN>",
+     "type": "SLASH_COMMAND_TYPE_SYSTEM",
+     "icon": "ballot"
+    },
+    "title": "plan",
+    "description": "Plan carefully before executing a task."
+   }
+  ]
+ },
+ "sendUserCascadeMessagePlan": {
+  "request": "{\"cascadeId\":\"v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d\",\"messageText\":\"/plan Reply with exactly OK4. Do not run any tools.\",\"items\":[{\"item\":{\"slashCommand\":{\"info\":{\"name\":\"plan\",\"modelFacingText\":\"<PLAN>The user is requesting that you think and plan carefully before executing the upcoming task.\\nCarefully research the task, make sure that you and the user are aligned on the goals and requirements,\\ncreate a detailed implementation plan artifact, and get user approval on the plan before making any code changes (besides artifacts)\\nor running any modifying commands.\\n\\n# Guidelines\\n- Establish a shared understanding of the task with the user. If there are any ambiguities, underspecified requirements,\\nor implicit assumptions, clarify them with the user before proceeding.\\n- Thoroughly research the codebase to establish a solid understanding of the relevant components, systems, dependencies, and architecture.\\nAs you research, provide verbal updates of your research steps and thought process with the user, so they can follow along.\\n- Create an implementation plan artifact that outlines your proposed execution strategy.\\nSet request_feedback = true and user_facing = true in the ArtifactMetadata. The user will automatically\\nsee any new and modified plans you create, so DO NOT re-summarize the plan.\\n- Only after the user explicitly approves the plan should you proceed to execution.\\n- Verify that your changes have the desired effects e.g. run unit tests, make sure code builds, etc. before claiming that the task is complete.\\n- After you've completed your task and verified that your solution works, create a walkthrough artifact to summarize your work.\\n\\n# Planning Mode Artifacts\\nWhen in planning mode, you should create two special artifacts.\\n\\n# Implementation Plan\\nPath: <Artifact Directory>/<plan_name>.md\\n\\n**Purpose**: A technical design document to present your implementation plan to the user for feedback and approval.\\nAfter reading the document, the user should understand the key technical details of your plan, and be able to make an informed decision on whether to approve it.\\nThis document should be very detailed, including code snippets, diffs, mermaid diagrams, verification strategies, and background information.\\n\\n**Format**: Use the following format, omitting any irrelevant sections:\\n\\n## [Goal Description]\\nProvide a brief description of the problem, any background context, and what the change accomplishes.\\n\\n## User Review Required\\nDocument anything that requires user review or feedback, for example, breaking changes or significant design decisions. Use GitHub alerts (IMPORTANT/WARNING/CAUTION) to highlight critical items.\\n\\n## Open Questions\\nAny clarifying or design questions for the user that will impact the implementation plan. Use GitHub alerts (IMPORTANT/WARNING/CAUTION) to highlight critical items.\\n\\n## Proposed Changes\\nGroup files by component (e.g., package, feature area, dependency layer) and order logically (dependencies first). Separate components with horizontal rules for visual clarity.\\n\\n### [Component Name]\\nSummary of what will change in this component with explicit code snippets and diffs. For specific files, Use [NEW] and [DELETE] to demarcate new and deleted files, for example:\\n#### [MODIFY] file basename\\n#### [NEW] file basename\\n#### [DELETE] file basename\\n\\n## Verification Plan\\nSummary of how you will verify that your changes have the desired effects.\\n\\n### Automated Tests\\nExact commands to run automated tests\\n\\n### Manual Verification\\nInstructions for what the user should manually verify.\\n\\n# Walkthrough\\nPath: <Artifact Directory>/walkthrough.md\\n\\n**Purpose**: After completing work, summarize what you accomplished. Update an existing walkthrough for related follow-up work rather than creating a new one.\\n\\n**Document**:\\n- Changes made\\n- What was tested\\n- Validation results\\n\\nEmbed screenshots and recordings to visually demonstrate UI changes and user flows.</PLAN>\",\"type\":\"SLASH_COMMAND_TYPE_SYSTEM\"}}}},{\"text\":\" Reply with exactly OK4. Do not run any tools.\"}],\"configOverrides\":{\"model\":\"MODEL_PLACEHOLDER_M556\"},\"clientMessageId\":\"04f1590a-880b-4b37-87c0-609f0e3e7fa4\",\"permissionsConfig\":{\"ask\":[\"write_file(.)\"]}}"
+ },
+ "upsertConversationConfigMode": {
+  "request": "{\"config\":{\"interactionId\":\"v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d\",\"cliSettings\":{\"agentMode\":\"CLI_AGENT_MODE_PLAN\"}},\"updateMask\":\"cliSettings\"}"
+ },
+ "listConversations": {
+  "conversations": [
+   {
+    "lastModifiedTime": "2026-12-20T22:16:18Z",
+    "trajectoryId": "v1/default/jetski_remote_agents_3p_devbox/f6390cde-c735-4cde-8814-3834072b0c7d",
+    "status": "CASCADE_RUN_STATUS_IDLE",
+    "createdTime": "2026-12-20T22:14:53Z",
+    "workspaces": [
+     {
+      "workspaceFolderAbsoluteUri": "file:///home/antigravity"
+     }
+    ],
+    "lastUserInputTime": "2026-12-20T22:16:15.582039Z",
+    "annotations": {
+     "title": "Replying With OK",
+     "lastUserViewTime": "2026-12-20T22:16:13.834496955Z"
+    },
+    "trajectoryMetadata": {
+     "workspaceUris": [
+      "file:///home/antigravity"
+     ],
+     "projectId": "58921d17-b854-4f97-85b0-6695ff21cbbe"
+    }
+   }
+  ]
+ }
+}

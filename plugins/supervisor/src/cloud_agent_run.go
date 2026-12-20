@@ -11,13 +11,15 @@ import (
 )
 
 type keyedVendor struct {
-	kind        string
-	label       string
-	keyEnv      string
-	urlEnv      string
-	intervalEnv string
-	defaultURL  string
-	interval    time.Duration
+	kind   string
+	label  string
+	keyEnv string
+
+	fallbackKeyEnv string
+	urlEnv         string
+	intervalEnv    string
+	defaultURL     string
+	interval       time.Duration
 
 	header func(h http.Header, key string)
 
@@ -26,10 +28,16 @@ type keyedVendor struct {
 
 func (v keyedVendor) build(options map[string]any) (*cloudHTTP, time.Duration, error) {
 	keyEnv := cloudSetting(options, "api_key_env", "")
-	if keyEnv == "" {
+	explicit := keyEnv != ""
+	if !explicit {
 		keyEnv = v.keyEnv
 	}
 	keys := cloudKeySource{envName: keyEnv, fileName: cloudSetting(options, "api_key_file", keyEnv+"_FILE")}
+	if !keys.configured() && !explicit && v.fallbackKeyEnv != "" {
+		if fb := (cloudKeySource{envName: v.fallbackKeyEnv, fileName: cloudSetting(nil, "", v.fallbackKeyEnv+"_FILE")}); fb.configured() {
+			keys = fb
+		}
+	}
 	var login *ompLogin
 	if !keys.configured() {
 		var err error
@@ -40,7 +48,11 @@ func (v keyedVendor) build(options map[string]any) (*cloudHTTP, time.Duration, e
 			if options == nil {
 				return nil, 0, nil
 			}
-			return nil, 0, fmt.Errorf("no %s key: set %s or %s_FILE%s", v.label, keyEnv, keyEnv, ompLoginHint(v.kind))
+			hint := ompLoginHint(v.kind)
+			if v.fallbackKeyEnv != "" && !explicit {
+				hint = fmt.Sprintf(", %s or %s_FILE%s", v.fallbackKeyEnv, v.fallbackKeyEnv, hint)
+			}
+			return nil, 0, fmt.Errorf("no %s key: set %s or %s_FILE%s", v.label, keyEnv, keyEnv, hint)
 		}
 	}
 	interval, err := cloudPollInterval(options, v.intervalEnv, v.interval)
