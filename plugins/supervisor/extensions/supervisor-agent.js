@@ -10,6 +10,7 @@ const MAX_DELIVERY_CACHE = 256;
 const TURN_CLAIM_WAIT_MS = 250;
 const ACK_ATTEMPTS = 4;
 const TURN_END_GRACE_MS = 2000;
+const SESSION_START_REGISTRATION_WAIT_MS = 5000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function lastAssistant(messages) {
     if (!Array.isArray(messages))
@@ -2553,6 +2554,8 @@ export default function supervisorAgent(pi) {
             timers.add(ctx.setInterval(heartbeat, heartbeatSeconds * 1000));
             schedule(poll, 250);
         };
-        await start();
+        let registrationWait;
+        await Promise.race([start(), new Promise(resolve => { registrationWait = setTimeout(resolve, SESSION_START_REGISTRATION_WAIT_MS); })]);
+        clearTimeout(registrationWait);
     });
 }

@@ -204,6 +204,26 @@ test("shutdown while registration is pending cannot create orphan timers", async
   try { expect(h.timers.size).toBe(0); expect(h.calls.some(call => call.path === "/api/agents/agt_late/unregister")).toBe(true); }
   finally { await h.stop(); }
 });
+test("a hanging registration does not hold session_start and still completes later", async () => {
+  const h = harness(); let release, startWait;
+  globalThis.setTimeout = (fn, ms, ...args) => ms === 5000 ? (startWait = fn, 123456788) : originalTimeout(fn, ms, ...args);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (new URL(url).pathname.endsWith("/register")) return await new Promise(resolve => { release = () => resolve(oldFetch(url, options)); });
+    return oldFetch(url, options);
+  };
+  try {
+    let returned = false;
+    const starting = h.start().then(() => { returned = true; });
+    while (!startWait) await new Promise(resolve => originalTimeout(resolve, 1));
+    expect(returned).toBe(false);
+    startWait(); await starting;
+    expect(h.timers.size).toBe(0);
+    release(); await new Promise(resolve => originalTimeout(resolve, 10));
+    expect(h.notifications.some(n => n.text.includes("agt_test"))).toBe(true);
+    expect([...h.timers.values()].some(t => t.interval)).toBe(true);
+  } finally { await h.stop(); }
+});
 test("reply deadline reports an error, never a stale successful response", async () => {
   let expire;
   globalThis.setTimeout = (fn, ms, ...args) => ms === 1800000 ? (expire = fn, 123456789) : originalTimeout(fn, ms, ...args);
