@@ -348,3 +348,17 @@ test("turn start and end push busy/idle heartbeats with the turn end time", asyn
     expect(Date.parse(end.turn_ended_at)).toBeGreaterThanOrEqual(before);
   } finally { await h.stop(); }
 });
+
+test("tracked peer reports only the turn containing its incoming message", async () => {
+  const h = harness({ idle: false, finish: false, deliveries: [{ id: "tracked", text: "work", mode: "follow_up", reply_requested: true, source: { kind: "agent", from: "peer" } }] });
+  try {
+    await h.start(); await h.next();
+    expect(h.acks).toHaveLength(0);
+    h.end("previous turn");
+    await Promise.resolve();
+    expect(h.acks).toHaveLength(0);
+    h.hooks.get("agent_end")?.({ messages: [h.injected[0].message, { role: "assistant", content: "actual answer" }] });
+    for (let i=0;i<20 && h.acks.length===0;i++) await Promise.resolve();
+    expect(h.acks[0]?.result).toBe("actual answer");
+  } finally { await h.stop(); }
+});

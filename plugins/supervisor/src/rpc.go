@@ -17,21 +17,22 @@ import (
 )
 
 type rpcChild struct {
-	terminalError   string
-	mu              sync.Mutex
-	writeMu         sync.Mutex
-	stdin           io.WriteCloser
-	closed          bool
-	seq             int
-	initialPromptID string
-	sends           int
-	pending         map[string]chan rpcFrame
-	ready           chan struct{}
-	readyOne        sync.Once
-	terminal        chan struct{}
-	job             *Job
-	store           *JobStore
-	logFile         *os.File
+	terminalError                     string
+	mu                                sync.Mutex
+	writeMu                           sync.Mutex
+	stdin                             io.WriteCloser
+	closed                            bool
+	seq                               int
+	initialPromptID                   string
+	sends                             int
+	pending                           map[string]chan rpcFrame
+	ready                             chan struct{}
+	readyOne                          sync.Once
+	supportsAgentPromptSourceAndAside bool
+	terminal                          chan struct{}
+	job                               *Job
+	store                             *JobStore
+	logFile                           *os.File
 
 	replies      chan []byte
 	stateRefresh chan struct{}
@@ -129,7 +130,8 @@ type rpcFrame struct {
 	Method   string   `json:"method"`
 	ToolName string   `json:"toolName"`
 
-	IsTerminal *bool `json:"isTerminal"`
+	IsTerminal                        *bool `json:"isTerminal"`
+	SupportsAgentPromptSourceAndAside bool  `json:"supportsAgentPromptSourceAndAside"`
 
 	Messages rpcMessages     `json:"messages"`
 	Message  json.RawMessage `json:"message"`
@@ -325,6 +327,13 @@ func startRPCChild(store *JobStore, job *Job, stdin io.WriteCloser, stdout io.Re
 		}
 		command := map[string]any{"type": "prompt", "message": prompt}
 		if job.Source != nil {
+			if !c.supportsPeerPrompt() {
+				c.mu.Lock()
+				c.terminalError = "OMP does not advertise agent prompt source/aside support; update OMP before launching agent-attributed jobs"
+				c.mu.Unlock()
+				c.close()
+				return
+			}
 			command["source"] = job.Source
 		}
 		if _, err := c.command(command, rpcAckTimeout, true); err != nil {
@@ -406,7 +415,16 @@ func (c *rpcChild) writeFrame(line []byte) error {
 	return err
 }
 
+func (c *rpcChild) supportsPeerPrompt() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.supportsAgentPromptSourceAndAside
+}
+
 func (c *rpcChild) steer(mode, text string, source *PromptSource) (rpcFrame, error) {
+	if (source != nil || mode == "aside") && !c.supportsPeerPrompt() {
+		return rpcFrame{}, fmt.Errorf("OMP does not advertise agent prompt source/aside support; update OMP")
+	}
 	if mode != "steer" && mode != "follow_up" && mode != "aside" {
 		return rpcFrame{}, fmt.Errorf("unsupported mode %q (use steer, aside, or follow_up)", mode)
 	}
@@ -677,7 +695,12 @@ func (c *rpcChild) handleFrame(frame rpcFrame) {
 	}
 	switch frame.Type {
 	case "ready":
-		c.readyOne.Do(func() { close(c.ready) })
+		c.readyOne.Do(func() {
+			c.mu.Lock()
+			c.supportsAgentPromptSourceAndAside = frame.SupportsAgentPromptSourceAndAside
+			c.mu.Unlock()
+			close(c.ready)
+		})
 	case "model_changed":
 
 		select {

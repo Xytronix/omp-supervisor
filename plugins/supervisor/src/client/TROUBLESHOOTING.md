@@ -78,3 +78,28 @@ Run all client tests with `bun test client` and server tests with `go test ./...
 The regression suite covers idle/busy routing, provenance, initial registration
 retry, missing credentials, session-start configuration refresh, late response
 cleanup, reply deadlines and aborted turns.
+
+### Peer replies and MCP 2026-07-28
+
+Agent-source messages remain delivery-only by default: their acknowledgment does not
+claim an assistant reply. To ask a registered agent to answer, set `source` to an
+agent object, `mode: "follow_up"`, and `wait_for: "reply"`. Alternatively set
+`expect_reply: true, wait_for: "none"` and poll
+`agent{agent_id, request_id}`. A capable bridge advertises `peer_reply_v1`.
+The bridge only acknowledges the assistant response after observing the exact
+incoming delivery ID at the end of its turn; if another input shared the turn
+it reports an error instead of attributing unrelated text. Existing notices and
+human prompt behavior are unchanged. RPC child jobs continue to expose their
+job result; tracked peer replies are currently only for registered bridges.
+Install an OMP build advertising `supportsAgentPromptSourceAndAside` before
+sending attributed prompts or aside delivery to RPC children.
+
+The HTTP endpoint accepts the existing Streamable HTTP handshake as well as
+2026-07-28 stateless discovery/list/call. Modern requests carry the matching
+`MCP-Protocol-Version`, `Mcp-Method`, and (for named calls) `Mcp-Name`
+headers and the per-request version and client capabilities in `params._meta`.
+Both paths share the bearer and caller tool-policy checks. Modern discovery and
+tool listing are private and immediately stale. No dynamic change notifications
+are advertised. If a browser must access the modern endpoint from a remote
+origin, explicitly allow its exact origin using the comma-separated
+`SUPERVISOR_MCP_ALLOWED_ORIGINS` setting. Native clients need no Origin.

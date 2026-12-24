@@ -2260,7 +2260,7 @@ export default function supervisorAgent(pi) {
             registrationPromise = (async () => {
                 const result = await api("POST", "/api/agents/register", enrollToken, {
                     name, machine, harness: "omp-tty", version: process.env.OMP_VERSION || "", pid: process.pid,
-                    capabilities: ["prompt", "steer", "aside", "follow_up"],
+                    capabilities: ["prompt", "steer", "aside", "follow_up", "peer_reply_v1"],
                     labels: { platform: process.platform, surface: "interactive", client_protocol: "reply-ack-v2" },
                     ttl_seconds: ttlSeconds, ...identity(),
                 });
@@ -2308,11 +2308,12 @@ export default function supervisorAgent(pi) {
             else if ([401, 403].includes(error?.status))
                 handleRegistrationFailure(error);
         };
-        const waitForReply = deliveryId => {
+        const waitForReply = (deliveryId, peer = false) => {
             let resolve, timer;
             const promise = new Promise(done => { resolve = done; });
             const waiter = {
                 id: deliveryId,
+                peer,
                 lastText: "",
                 finish(outcome) {
                     if (activeReply !== waiter)
@@ -2330,6 +2331,16 @@ export default function supervisorAgent(pi) {
             const waiter = activeReply;
             if (stopped || !waiter)
                 return;
+            if (waiter.peer) {
+                const messages = event?.messages ?? [];
+                const matched = messages.findIndex(message => message?.customType === "irc:incoming" && message?.details?.id === waiter.id);
+                if (matched < 0)
+                    return;
+                if (messages.some((message, index) => index !== matched && (message?.role === "user" || message?.customType === "irc:incoming"))) {
+                    waiter.finish({ status: "error", reply: "", error: "Multiple inputs shared the reply turn; correlation is unverified." });
+                    return;
+                }
+            }
             const message = lastAssistant(event?.messages), text = assistantText(message);
             if (text)
                 waiter.lastText = text;
@@ -2394,11 +2405,22 @@ export default function supervisorAgent(pi) {
                         details.sentAt = sentAt;
                     if (Object.keys(fromPeer).length > 0)
                         details.fromPeer = fromPeer;
-                    pi.sendMessage({
+                    if (delivery.reply_requested) {
+                        if (delivery.mode !== "follow_up") throw new Error("Tracked peer replies require follow_up");
+                        pending = waitForReply(delivery.id, true);
+                    }
+                    const injected = pi.sendMessage({
                         customType: "irc:incoming",
                         content: `<irc>\nIncoming message from agent \`${from}\`:\n\n${delivery.text}\n</irc>`,
                         display: true, attribution: "agent", details,
                     }, options ? { ...options, triggerTurn: true } : { triggerTurn: true });
+                    if (pending) {
+                        Promise.resolve(injected).catch(() => {
+                            if (activeReply?.id === delivery.id)
+                                activeReply.finish({ status: "error", reply: "", error: "Unable to inject Supervisor peer delivery." });
+                        });
+                        return { reply: pending.promise, injected: true };
+                    }
                     const outcome = { status: "ok", reply: "", error: "" };
                     remember(delivery, outcome);
                     return { outcome, injected: true };
@@ -2455,7 +2477,7 @@ export default function supervisorAgent(pi) {
                         pending.push(ack(delivery, cached));
                         continue;
                     }
-                    if (delivery.source == null) {
+                    if (delivery.source == null || delivery.reply_requested === true) {
                         if (activeReply?.id === delivery.id || queuedHumanIds.has(delivery.id))
                             continue;
                         if (activeReply || humanQueue.length > 0) {

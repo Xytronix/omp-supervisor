@@ -55,7 +55,8 @@ type Delivery struct {
 	Result      string        `json:"result,omitempty"`
 	Error       string        `json:"error,omitempty"`
 
-	EventID string `json:"event_id,omitempty"`
+	EventID        string `json:"event_id,omitempty"`
+	ReplyRequested bool   `json:"reply_requested,omitempty"`
 }
 
 type Agent struct {
@@ -565,6 +566,10 @@ func (r *AgentRegistry) enqueue(id, text, mode, from string, source *PromptSourc
 }
 
 func (r *AgentRegistry) enqueueEvent(id, text, mode, from string, source *PromptSource, eventID string) (delivery *Delivery, duplicate bool, err error) {
+	return r.enqueueEventWithReply(id, text, mode, from, source, eventID, false)
+}
+
+func (r *AgentRegistry) enqueueEventWithReply(id, text, mode, from string, source *PromptSource, eventID string, replyRequested bool) (delivery *Delivery, duplicate bool, err error) {
 	if len(text) > maxDeliveryTextBytes {
 		return nil, false, fmt.Errorf("text is %d bytes; limit is %d", len(text), maxDeliveryTextBytes)
 	}
@@ -585,6 +590,10 @@ func (r *AgentRegistry) enqueueEvent(id, text, mode, from string, source *Prompt
 			}
 		}
 	}
+	if replyRequested && (source == nil || mode != "follow_up" || !slices.Contains(ag.Capabilities, "peer_reply_v1")) {
+		r.mu.Unlock()
+		return nil, false, fmt.Errorf("tracked peer replies require agent source, follow_up, and the peer_reply_v1 capability; update and restart the bridge")
+	}
 	if mode == "aside" && !slices.Contains(ag.Capabilities, "aside") {
 		r.mu.Unlock()
 		return nil, false, fmt.Errorf("agent %s lacks the aside capability; restart this session with the updated Supervisor bridge before sending aside input", id)
@@ -594,14 +603,15 @@ func (r *AgentRegistry) enqueueEvent(id, text, mode, from string, source *Prompt
 		return nil, false, fmt.Errorf("agent %s already has %d queued prompts", id, len(ag.Queue))
 	}
 	d := &Delivery{
-		ID:        generateDeliveryID(),
-		Text:      text,
-		Mode:      mode,
-		Status:    "queued",
-		From:      from,
-		Source:    source,
-		CreatedAt: time.Now(),
-		EventID:   eventID,
+		ID:             generateDeliveryID(),
+		Text:           text,
+		Mode:           mode,
+		Status:         "queued",
+		From:           from,
+		Source:         source,
+		CreatedAt:      time.Now(),
+		EventID:        eventID,
+		ReplyRequested: replyRequested,
 	}
 	ag.Queue = append(ag.Queue, d)
 	r.saveLocked(ag)

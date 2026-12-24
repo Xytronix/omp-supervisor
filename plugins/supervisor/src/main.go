@@ -1378,7 +1378,7 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithBoolean("revoke", mcp.Description("Drop the registration and invalidate its agent token (default: false)")),
 		mcp.WithBoolean("include_queue", mcp.Description("Include the full queued prompt list (default: false; each item capped at max_chars)")),
 		mcp.WithBoolean("include_history", mcp.Description("Include acknowledged deliveries, or a grok-* peer's retained asks (default: false; each item capped at max_chars)")),
-		mcp.WithString("request_id", mcp.Description("grok-* peers only: return this ask (from prompt's request_id or the history list) with its status and full answer")),
+		mcp.WithString("request_id", mcp.Description("Return a retained registered delivery or grok-* ask by exact request_id, with status and answer")),
 		mcp.WithNumber("max_chars", mcp.Description("Max characters per included queue/history item (default: 4000, max: 8000)")),
 	)
 	s.AddTool(agentTool, handleAgent)
@@ -1389,7 +1389,8 @@ func registerTools(s *server.MCPServer) {
 		mcp.WithString("text", mcp.Required(), mcp.Description("Prompt to deliver (message and prompt are accepted aliases)")),
 		mcp.WithString("mode", mcp.Description("OMP only: steer = interrupt (default), aside = non-aborting peer input, follow_up = after the current turn. Webhook prompts have no session queue semantics.")),
 		mcp.WithNumber("wait_seconds", mcp.Description("How long to wait for the agent to pick the prompt up (default 10, 0 = return immediately). grok-* asks: how long to wait for the answer (default 120, max 300)")),
-		mcp.WithString("wait_for", mcp.Description("delivered = wait for pickup (default); ack = wait for the agent's reply/result; none = do not wait (grok-* asks return once the webhook accepted the ask)")),
+		mcp.WithString("wait_for", mcp.Description("delivered = wait for pickup (default); ack = wait for acknowledgment (peer notices have no reply); reply = request a tracked agent-source follow_up reply from a capable bridge; none = return immediately")),
+		mcp.WithBoolean("expect_reply", mcp.Description("Request a correlated reply for agent-source follow_up; use wait_for=none to enqueue and retrieve it later by request_id.")),
 		mcp.WithString("from", mcp.Description("Optional label for who sent this prompt (shown in the agent's delivery history)")),
 		mcp.WithString("sender_session_id", mcp.Description("Runtime-owned; do not set. The OMP runtime fills in the caller's own session id, and a target resolving to it is refused so a session never prompts itself")),
 		sourceOption,
@@ -2561,7 +2562,7 @@ func main() {
 	streamableServer := server.NewStreamableHTTPServer(mcpServer, server.WithStateLess(true), server.WithHTTPContextFunc(callerHTTPContext))
 
 	mcpAuthMode := os.Getenv("SUPERVISOR_MCP_AUTH")
-	mcpHandler, authRequired, err := gateMCPHandler(streamableServer, mcpAuthMode, host, globalAgents.auth)
+	mcpHandler, authRequired, err := gateMCPHandler(newCompatibleMCPHandler(mcpServer, streamableServer), mcpAuthMode, host, globalAgents.auth)
 	if err != nil {
 		log.Fatalf("%v", err)
 	}

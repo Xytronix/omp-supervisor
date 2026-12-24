@@ -417,7 +417,7 @@ func TestSupervisorRPCChildProcess(t *testing.T) {
 		}
 	}
 	encoder := json.NewEncoder(os.Stdout)
-	encoder.Encode(map[string]any{"type": "ready"})
+	encoder.Encode(map[string]any{"type": "ready", "supportsAgentPromptSourceAndAside": true})
 	for scanner.Scan() {
 		var command map[string]any
 		if json.Unmarshal(scanner.Bytes(), &command) != nil {

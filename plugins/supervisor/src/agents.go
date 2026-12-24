@@ -288,6 +288,13 @@ func handleAgent(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToo
 					"note":     "registration dropped and its agent token invalidated; the client must register again",
 				})
 			}
+			if requestID := getStringArg(args, "request_id", ""); requestID != "" {
+				d := globalAgents.findDelivery(ag.ID, requestID)
+				if d == nil {
+					return mcp.NewToolResultError("no retained delivery matches this request_id for the agent"), nil
+				}
+				return jsonToolResult(map[string]any{"agent_id": ag.ID, "request": projectDelivery(d, defaultMaxChars, false)})
+			}
 			return jsonToolResult(agentDetail(ag, now, args))
 		}
 	}
@@ -412,6 +419,8 @@ func projectDelivery(d *Delivery, maxChars int, preview bool) map[string]any {
 		"mode":   d.Mode,
 		"status": d.Status,
 	}
+	out["reply_requested"] = d.ReplyRequested
+	out["reply_status"] = deliveryReplyStatus(d)
 	if d.From != "" {
 		out["from"] = d.From
 	}
@@ -450,6 +459,19 @@ func projectDelivery(d *Delivery, maxChars int, preview bool) map[string]any {
 		}
 	}
 	return out
+}
+
+func deliveryReplyStatus(d *Delivery) string {
+	if d.Status == "failed" {
+		return "failed"
+	}
+	if !d.ReplyRequested && d.Source != nil {
+		return "delivery_only"
+	}
+	if d.Status == "acked" {
+		return "completed"
+	}
+	return "pending"
 }
 
 func projectDeliveries(list []*Delivery, maxChars, limit int, fromEnd bool) []map[string]any {
@@ -517,9 +539,20 @@ func handleAgentPrompt(ctx context.Context, request mcp.CallToolRequest, allowGr
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
+	waitFor := strings.ToLower(getStringArg(args, "wait_for", "delivered"))
+	replyRequested := getBoolArg(args, "expect_reply", false) || waitFor == "reply"
+	if replyRequested && (source == nil || mode != "follow_up") {
+		return mcp.NewToolResultError("tracked peer replies require agent source and follow_up mode"), nil
+	}
+	if replyRequested && waitFor != "none" {
+		waitFor = "ack"
+	}
 	senderSession := strings.TrimSpace(getStringArg(args, "sender_session_id", ""))
 
 	if job := findJobForAgentRef(ref); job != nil {
+		if replyRequested {
+			return mcp.NewToolResultError("tracked peer replies currently require a registered bridge; use the RPC job result for a child"), nil
+		}
 		job.mu.RLock()
 		targetSession := job.SessionID
 		job.mu.RUnlock()
@@ -604,25 +637,26 @@ func handleAgentPrompt(ctx context.Context, request mcp.CallToolRequest, allowGr
 		return mcp.NewToolResultError(fmt.Sprintf("agent %s is %s (last heartbeat %ds ago); it cannot receive prompts until it heartbeats again", ag.ID, status, int(time.Since(ag.LastSeen).Seconds()))), nil
 	}
 
-	delivery, err := globalAgents.enqueue(ag.ID, text, mode, getStringArg(args, "from", ""), source)
+	delivery, _, err := globalAgents.enqueueEventWithReply(ag.ID, text, mode, getStringArg(args, "from", ""), source, "", replyRequested)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("could not queue prompt for %s: %v", ag.ID, err)), nil
 	}
 
-	waitFor := strings.ToLower(getStringArg(args, "wait_for", "delivered"))
 	waitSeconds := getIntArg(args, "wait_seconds", 10)
 	final := waitForDelivery(ctx, ag.ID, delivery.ID, waitFor, time.Duration(waitSeconds)*time.Second)
 
 	resp := map[string]any{
-		"agent_id":    ag.ID,
-		"source":      "registered",
-		"transport":   "poll",
-		"delivery_id": delivery.ID,
-		"mode":        mode,
-		"status":      final.Status,
-		"delivered":   final.Status != "queued",
-		"machine":     ag.Machine,
-		"session_id":  ag.SessionID,
+		"agent_id":     ag.ID,
+		"source":       "registered",
+		"transport":    "poll",
+		"delivery_id":  delivery.ID,
+		"request_id":   delivery.ID,
+		"reply_status": deliveryReplyStatus(&final),
+		"mode":         mode,
+		"status":       final.Status,
+		"delivered":    final.Status != "queued",
+		"machine":      ag.Machine,
+		"session_id":   ag.SessionID,
 	}
 	if final.Result != "" {
 		cut, trunc := headCut(final.Result, defaultMaxChars)

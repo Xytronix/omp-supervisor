@@ -41,7 +41,7 @@ func TestRPCPromptSourcePreservesHumanAndPeerInputs(t *testing.T) {
 		<-child.readDone
 	}()
 	fake.setState(rpcState{IsStreaming: true})
-	fake.emit(map[string]any{"type": "ready", "protocolVersion": 1})
+	fake.emit(map[string]any{"type": "ready", "protocolVersion": 1, "supportsAgentPromptSourceAndAside": true})
 	initial := fake.waitForCommand(t, "prompt")
 	if !reflect.DeepEqual(initial["source"], map[string]any{"kind": "agent", "from": "LaunchPeer"}) {
 		t.Errorf("initial assignment lost peer provenance: %v", initial)
