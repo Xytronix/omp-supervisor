@@ -2,6 +2,11 @@
 
 `omp-supervisor` is a durable job control plane for [omp](https://github.com/can1357/oh-my-pi) sessions. It spawns jobs on your local host, on remote machines over SSH, on vendor cloud agents, and on self-hosted agent servers. You can steer running jobs, continue finished jobs in the same session, run recurring cron prompts, and send messages between live `omp` sessions. Jobs keep running after the session that started them exits.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/jobs-dark.png">
+  <img alt="A session starts the tests on two other machines, both jobs report back, and the agent sums up what failed on the Mac" src="docs/images/jobs-light.png" width="640">
+</picture>
+
 Three concepts stay separate across every tool:
 
 - **Launch machines (`machines`):** Configured targets where a new job can run, identified by an exact machine ID such as `mac` or `devin`.
